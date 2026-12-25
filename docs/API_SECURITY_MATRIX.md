@@ -100,3 +100,13 @@ Za svaki red prije statusa `done` treba dopuniti:
 - vanjske servise;
 - negativne testove;
 - ownera i acceptance dokaz.
+
+## Provjera RLS-a na stvarnoj bazi
+
+`supabase/checks/p0-runtime-acceptance.mjs` stvara privremene korisnike i provjerava zaštitu plana i pristanak djeteta. Radi samo na lokalnoj ili staging bazi, nikad na produkciji. Pokreće se iz sastavljene aplikacije:
+
+```
+P0_ACCEPTANCE_TARGET=local P0_ACCEPTANCE_CONFIRM=I_UNDERSTAND_NONPROD_ONLY node supabase/checks/p0-runtime-acceptance.mjs
+```
+
+Traži `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` i `SUPABASE_SERVICE_ROLE_KEY`.
