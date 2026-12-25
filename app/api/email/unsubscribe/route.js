@@ -3,6 +3,7 @@
 
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
+import { verifyUnsubscribeToken } from '@/lib/email/unsubscribeToken'
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url)
@@ -13,12 +14,8 @@ export async function GET(request) {
   }
 
   try {
-    // Token je base64(userId + ':unsubscribe')
-    let decoded
-    try { decoded = atob(token) } catch { decoded = '' }
-    const [userId, action] = decoded.split(':')
-
-    if (!userId || action !== 'unsubscribe') {
+    const userId = verifyUnsubscribeToken(token)
+    if (!userId) {
       return NextResponse.redirect(new URL('/?unsubscribe=invalid', request.url))
     }
 
@@ -37,7 +34,7 @@ export async function GET(request) {
 
     return NextResponse.redirect(new URL('/?unsubscribe=success', request.url))
 
-  } catch (e) {
+  } catch {
     return NextResponse.redirect(new URL('/?unsubscribe=invalid', request.url))
   }
 }

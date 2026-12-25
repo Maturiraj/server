@@ -18,6 +18,11 @@ const ALLOWED_EVENTS = new Set([
   'ai_feature_blocked', 'pro_upgrade_from_results',
 ])
 
+// Ruta je javna i piše service-role ključem: ograniči veličinu svakog polja.
+const text = (value, max = 80) => (typeof value === 'string' ? value.slice(0, max) : null)
+const smallObject = value =>
+  value && typeof value === 'object' && !Array.isArray(value) && JSON.stringify(value).length <= 2000 ? value : {}
+
 export const runtime = 'edge'
 
 export async function POST(req) {
@@ -54,12 +59,12 @@ export async function POST(req) {
     await db.from('paywall_events').insert({
       user_id:           userId,
       event_type,
-      subject:           subject           ?? null,
-      simulator_id:      simulator_id      ?? null,
-      question_index:    question_index    ?? null,
-      subscription_tier: subscription_tier ?? null,
-      source_screen:     source_screen     ?? null,
-      metadata:          typeof metadata === 'object' && metadata !== null ? metadata : {},
+      subject:           text(subject),
+      simulator_id:      text(simulator_id),
+      question_index:    Number.isInteger(question_index) ? question_index : null,
+      subscription_tier: text(subscription_tier),
+      source_screen:     text(source_screen),
+      metadata:          smallObject(metadata),
     })
   } catch {
     // Silently absorb — analytics must never break product flow

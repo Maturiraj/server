@@ -1,5 +1,28 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { isParentLinkingV2Enabled } from '@/lib/config/featureFlags'
+
+const SELECT = 'id, user_target_studiji!inner(studij_id, active)'
+
+// Korisnici bez vlastitog Pro plana čiji ga član obitelji ima (SQL: isti uvjet
+// kao family_plan_for_user).
+async function familyProUsers(supabase, ownPro) {
+  if (!isParentLinkingV2Enabled()) return []
+  const { data: ids, error } = await supabase.rpc('family_pro_user_ids')
+  if (error) {
+    console.error('[weekly-briefings] family_pro_user_ids:', error.message)
+    return []
+  }
+  const own = new Set(ownPro.map(u => u.id))
+  const missing = (ids || []).filter(id => !own.has(id))
+  const users = []
+  // Serije drže URL PostgREST upita kratkim.
+  for (let n = 0; n < missing.length; n += 100) {
+    const { data } = await supabase.from('profiles').select(SELECT).in('id', missing.slice(n, n + 100))
+    users.push(...(data || []))
+  }
+  return users
+}
 
 export async function GET(request) {
   // Fail-closed: ako CRON_SECRET nije postavljen, 'Bearer undefined' bi inače prošao
@@ -11,15 +34,13 @@ export async function GET(request) {
   const supabase = createAdminClient()
 
   // Dohvati sve Pro userove s aktivnim targetima
-  const { data: eligibleUsers } = await supabase
+  const { data: ownPro } = await supabase
     .from('profiles')
-    .select(`
-      id,
-      user_target_studiji!inner(studij_id, active)
-    `)
+    .select(SELECT)
     .eq('plan_type', 'pro')
 
-  if (!eligibleUsers?.length) return NextResponse.json({ processed: 0 })
+  const eligibleUsers = [...(ownPro || []), ...await familyProUsers(supabase, ownPro || [])]
+  if (!eligibleUsers.length) return NextResponse.json({ processed: 0 })
 
   const results = { processed: 0, skipped: 0, failed: 0 }
 
@@ -35,7 +56,7 @@ export async function GET(request) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`,
+          'Authorization': `Bearer ${cronSecret}`,
           'X-User-Id': user.id,
         },
         body: JSON.stringify({ studij_id: primaryTarget.studij_id }),
