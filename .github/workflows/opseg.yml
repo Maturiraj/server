@@ -1,0 +1,12 @@
+# Kopirati u svaki modul kao .github/workflows/opseg.yml, tek nakon spajanja app zakrpe.
+name: Opseg modula
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  opseg:
+    uses: Maturiraj/app/.github/workflows/module-scope.yml@plan/v1-integracija
