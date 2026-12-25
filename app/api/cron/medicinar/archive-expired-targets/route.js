@@ -5,7 +5,9 @@ import { createAdminClient } from '@/lib/supabase/admin'
 // User's dashboard returns to normal mode automatically (no active targets).
 
 export async function GET(request) {
-  if (request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+  // Fail-closed: bez CRON_SECRET-a bi 'Bearer undefined' inače prošao
+  const cronSecret = process.env.CRON_SECRET
+  if (!cronSecret || request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -22,7 +24,7 @@ export async function GET(request) {
 
   if (fetchErr) {
     console.error('[archive-expired-targets] fetch error:', fetchErr)
-    return NextResponse.json({ error: fetchErr.message }, { status: 500 })
+    return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
   }
 
   if (!expired?.length) {
@@ -42,7 +44,7 @@ export async function GET(request) {
 
   if (updateErr) {
     console.error('[archive-expired-targets] update error:', updateErr)
-    return NextResponse.json({ error: updateErr.message }, { status: 500 })
+    return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
   }
 
   console.log(`[archive-expired-targets] archived ${ids.length} targets`)

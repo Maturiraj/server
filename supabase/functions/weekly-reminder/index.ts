@@ -24,10 +24,19 @@ function daysUntil(date: Date): number {
   return Math.max(0, Math.ceil((date.getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
 }
 
-// Generates a URL-safe token: base64(userId + ':unsubscribe')
-// Kept simple so the Next.js route.js can verify it with atob() without Node crypto.
+// Bez tajne se ne šalje ništa: email bez ispravne odjave ne smije izaći.
+const UNSUBSCRIBE_SECRET = Deno.env.get('UNSUBSCRIBE_SECRET')
+if (!UNSUBSCRIBE_SECRET) throw new Error('UNSUBSCRIBE_SECRET nije postavljen')
+
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+
+// Token: <userId>.<HMAC-SHA256 hex>; provjerava ga lib/email/unsubscribeToken.js.
 async function generateUnsubToken(userId: string): Promise<string> {
-  return btoa(userId + ':unsubscribe')
+  const enc = new TextEncoder()
+  const key = await crypto.subtle.importKey('raw', enc.encode(UNSUBSCRIBE_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const mac = await crypto.subtle.sign('HMAC', key, enc.encode(`unsubscribe:${userId}`))
+  return `${userId}.${Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, '0')).join('')}`
 }
 
 // ── HTML template (inline — Edge Functions ne mogu importati lokalne fajlove) ──
@@ -44,7 +53,14 @@ function buildEmailHtml(data: {
   appUrl: string
   unsubscribeUrl: string
 }): string {
-  const { firstName, danaDoMature, napredakPct, completedWeeks, totalWeeks, streak, satiOvogTjedna, needsNudge, nextWeek, appUrl, unsubscribeUrl } = data
+  const { danaDoMature, napredakPct, completedWeeks, totalWeeks, streak, satiOvogTjedna, needsNudge, appUrl, unsubscribeUrl } = data
+  // Ime i plan upisuje korisnik.
+  const firstName = escapeHtml(data.firstName)
+  const nextWeek = data.nextWeek && {
+    ...data.nextWeek,
+    predmet: escapeHtml(data.nextWeek.predmet),
+    tema: escapeHtml(data.nextWeek.tema),
+  }
 
   const napredakBoja = napredakPct >= 70 ? '#3ecf6e' : napredakPct >= 40 ? '#4b7bff' : '#e9b446'
   const barWidth = Math.max(4, napredakPct)
@@ -283,7 +299,7 @@ Deno.serve(async (req: Request) => {
         color:   subjectInfo?.color || '#4b7bff',
       } : null
 
-      // 8. Generiraj unsubscribe URL — token je base64(userId:unsubscribe)
+      // 8. Generiraj unsubscribe URL — token je potpisan (HMAC)
       const unsubToken     = await generateUnsubToken(user.id)
       const unsubscribeUrl = `${APP_URL}/api/email/unsubscribe?token=${encodeURIComponent(unsubToken)}`
 
