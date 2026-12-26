@@ -45,21 +45,19 @@ const stanje = async (godina = 2025) => (await db.query(`select prag, prijavljen
 const PRIJE = { prag: 654, p: 900, u: 300, s: 'AZVO', url: 'https://azvo.hr', v: true, d: '2026-01-01', b: RANIJE }
 
 describe('uvoz pragova', () => {
-  it('red bez praga ne briše potvrđen prag, a ostale brojeve osvježava', async () => {
-    expect(await uvezi({ prijavljenih: 950 })).toMatchObject({ applied: 1, failed: 0 })
-    expect(await stanje()).toEqual({ ...PRIJE, p: 950 })
-    await uvezi({})
-    expect(await stanje()).toEqual({ ...PRIJE, p: 950 })
+  it('red bez praga ne mijenja ništa i ne broji se kao primijenjen', async () => {
+    expect(await uvezi({ prijavljenih: 950 })).toMatchObject({ applied: 0, failed: 1, errors: [{ error: 'Row has no threshold' }] })
+    expect(await stanje()).toEqual(PRIJE)
+    expect((await db.query('select diff_status s from pragovi_staging')).rows).toEqual([{ s: 'changed' }])
+    expect(await uvezi({ upisanih: 10 }, 2026, 'new')).toMatchObject({ applied: 0, failed: 1 })
+    expect(await stanje(2026)).toBeUndefined()
   })
   it('novi prag mijenja vrijednost, izvor i potvrdu, a prazne brojeve ostavlja', async () => {
     await uvezi({ prag: 660 })
-    expect(await stanje()).toEqual({ prag: 660, p: 900, u: 300, s: 'uvoz', url: 'https://uvoz.hr', v: true, d: new Date().toISOString().slice(0, 10), b: ADMIN })
-    await uvezi({ prag: 0 })
-    expect((await stanje()).prag).toBe(0)
-  })
-  it('nova godina bez praga nije potvrđena', async () => {
-    await uvezi({ upisanih: 10 }, 2026, 'new')
-    expect(await stanje(2026)).toMatchObject({ prag: null, u: 10, v: false, d: null, b: null })
+    const novo = { prag: 660, p: 900, u: 300, s: 'uvoz', url: 'https://uvoz.hr', v: true, d: new Date().toISOString().slice(0, 10), b: ADMIN }
+    expect(await stanje()).toEqual(novo)
+    await uvezi({ prag: 0, prijavljenih: 5, upisanih: 0 })
+    expect(await stanje()).toEqual({ ...novo, prag: 0, p: 5, u: 0 })
   })
   it('prag briše samo administrator izričitom radnjom, uz trag', async () => {
     const obrisi = (uid, role) => as(uid, `select clear_prag('mef_zg__medicina', 2025) r`, [], role)
@@ -79,12 +77,12 @@ describe('uvoz pragova', () => {
 describe('usporedba pri uvozu', () => {
   const postojeci = { prag: 654, prijavljenih: 900, upisanih: null }
   it('praznina nije promjena', () => {
-    expect(diffThreshold(postojeci, { prag: null, prijavljenih: undefined })).toEqual({ status: 'unchanged' })
+    for (const red of [{ prag: null, prijavljenih: 950 }, { upisanih: 1 }]) for (const p of [postojeci, null]) expect(diffThreshold(p, red)).toEqual({ status: 'unchanged' })
     expect(diffThreshold(postojeci, { prag: 654, upisanih: null })).toEqual({ status: 'unchanged' })
   })
   it('stvarna promjena sadrži samo promijenjene vrijednosti', () => {
     expect(diffThreshold(postojeci, { prag: 660, prijavljenih: null, upisanih: 300 })).toEqual({
       status: 'changed', delta: { prag: { old: 654, new: 660 }, upisanih: { old: null, new: 300 } } })
-    expect(diffThreshold(null, { prag: null })).toEqual({ status: 'new' })
+    expect(diffThreshold(null, { prag: 0 })).toEqual({ status: 'new' })
   })
 })

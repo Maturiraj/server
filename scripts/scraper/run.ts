@@ -56,13 +56,15 @@ async function computeDiff(
 ): Promise<DiffResult> {
   if (!studijId) return { status: 'unmatched' }
 
-  const { data: existing } = await supabase
+  const { data: existing, error } = await supabase
     .from('pragovi')
     .select('prag, prijavljenih, upisanih')
     .eq('studij_id', studijId)
     .eq('godina', row.godina)
     .maybeSingle()
 
+  // Neuspjelo čitanje nije isto što i prag koji ne postoji.
+  if (error) throw new Error(`pragovi: ${error.message}`)
   return diffThreshold(existing, row)
 }
 

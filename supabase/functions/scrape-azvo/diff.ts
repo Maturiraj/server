@@ -11,8 +11,9 @@ export interface ThresholdDiff {
   delta?: Record<string, { old: unknown; new: unknown }>
 }
 
-/** Vrijednost koje u izvoru nema nije promjena: postojeća ostaje (vidi apply_staging_row). */
+/** Red bez praga nema što primijeniti, a druga praznina nije promjena (vidi apply_staging_row). */
 export function diffThreshold(existing: ThresholdValues | null | undefined, row: ThresholdValues): ThresholdDiff {
+  if (row.prag == null) return { status: 'unchanged' }
   if (!existing) return { status: 'new' }
   const delta: Record<string, { old: unknown; new: unknown }> = {}
   for (const key of ['prag', 'prijavljenih', 'upisanih'] as const) {

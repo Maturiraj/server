@@ -1,5 +1,5 @@
--- Uvoz pragova: vrijednost koje u izvoru nema ne mijenja postojeću. Prag se briše
--- samo izričitom radnjom administratora (clear_prag).
+-- Uvoz pragova: red bez praga ne može se primijeniti, a drugi podatak kojeg u izvoru
+-- nema ne mijenja postojeći. Prag se briše samo izričitom radnjom administratora (clear_prag).
 begin;
 
 create or replace function public.apply_staging_row(p_staging_id bigint, p_note text default null)
@@ -18,19 +18,19 @@ begin
     raise exception 'Row not applicable (status=%)', v_row.diff_status;
   end if;
 
-  -- Izvor i potvrda opisuju prag, pa se mijenjaju samo kad uvoz donosi prag.
+  if v_row.prag is null then raise exception 'Row has no threshold'; end if;
+
   insert into public.pragovi as p (studij_id, godina, prag, prijavljenih, upisanih, source, source_url, verified, last_verified_at, last_verified_by)
-  values (v_row.studij_id, v_row.godina, v_row.prag, v_row.prijavljenih, v_row.upisanih, v_row.source, v_row.source_url,
-    v_row.prag is not null, case when v_row.prag is not null then now() end, case when v_row.prag is not null then auth.uid() end)
+  values (v_row.studij_id, v_row.godina, v_row.prag, v_row.prijavljenih, v_row.upisanih, v_row.source, v_row.source_url, true, now(), auth.uid())
   on conflict (studij_id, godina) do update set
-    prag             = coalesce(excluded.prag, p.prag),
+    prag             = excluded.prag,
     prijavljenih     = coalesce(excluded.prijavljenih, p.prijavljenih),
     upisanih         = coalesce(excluded.upisanih, p.upisanih),
-    source           = case when excluded.prag is null then p.source           else excluded.source           end,
-    source_url       = case when excluded.prag is null then p.source_url       else excluded.source_url       end,
-    verified         = case when excluded.prag is null then p.verified         else true                      end,
-    last_verified_at = case when excluded.prag is null then p.last_verified_at else excluded.last_verified_at end,
-    last_verified_by = case when excluded.prag is null then p.last_verified_by else excluded.last_verified_by end;
+    source           = excluded.source,
+    source_url       = coalesce(excluded.source_url, p.source_url),
+    verified         = true,
+    last_verified_at = excluded.last_verified_at,
+    last_verified_by = excluded.last_verified_by;
 
   update public.pragovi_staging set
     diff_status = 'applied', reviewed_by = auth.uid(), reviewed_at = now(), review_note = coalesce(p_note, review_note)
