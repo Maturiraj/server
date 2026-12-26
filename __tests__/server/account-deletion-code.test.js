@@ -16,14 +16,14 @@ const pass = interval => db.exec(`update account_deletion_codes set sent_at = se
 beforeEach(async () => {
   db = new PGlite()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
-    create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${ANA}'), ('${LUKA}');`)
+    create schema auth; create table auth.users (id uuid primary key, email text, last_sign_in_at timestamptz); insert into auth.users values ('${ANA}', 'ana@x.hr'), ('${LUKA}', null);`)
   await db.exec(readFileSync('supabase/migrations/20261226070000_account_deletion_code.sql', 'utf8'))
 })
 afterEach(() => db.close())
 
 it('kod vrijedi jednom i samo za svoj račun', async () => {
   expect(await use('a')).toBe('invalid')
-  expect(await issue('a')).toBe(true)
+  expect(await issue('a')).toBe('send')
   expect(await use('a', LUKA)).toBe('invalid')
   expect([await use('a'), await use('a')]).toEqual(['ok', 'invalid'])
 })
@@ -44,13 +44,31 @@ it('istječe nakon 10 minuta, a novi kod poništava stari', async () => {
   expect([await use('b'), await use('c')]).toEqual(['wrong', 'ok'])
 })
 it('šalje najviše jedan u minuti i pet u 24 sata', async () => {
-  expect([await issue('a'), await issue('b')]).toEqual([true, false])
+  expect([await issue('a'), await issue('b')]).toEqual(['send', 'limited'])
   expect(await use('a')).toBe('ok')
-  for (let n = 2; n <= 5; n++) { await pass('2 minutes'); expect(await issue('n' + n)).toBe(true) }
+  for (let n = 2; n <= 5; n++) { await pass('2 minutes'); expect(await issue('n' + n)).toBe('send') }
   await pass('2 minutes')
-  expect(await issue('n6')).toBe(false)
+  expect(await issue('n6')).toBe('limited')
   await pass('1 day')
-  expect(await issue('n7')).toBe(true)
+  expect(await issue('n7')).toBe('send')
+})
+it('promjena emaila poništava kod i odgađa novi 24 sata', async () => {
+  await issue('a')
+  await db.exec(`update auth.users set email = 'ANA@x.hr', last_sign_in_at = now() where id = '${ANA}'`)
+  await db.exec(`update auth.users set email = 'luka@x.hr' where id = '${LUKA}'`)
+  expect(await issue('l', LUKA)).toBe('send')
+  await db.exec(`update auth.users set email = 'netko@x.hr' where id = '${ANA}'`)
+  expect(await use('a')).toBe('invalid')
+  await pass('2 hours')
+  expect(await issue('b')).toBe('email_changed')
+  await db.exec(`update account_deletion_codes set email_changed_at = now() - interval '25 hours'`)
+  expect([await issue('b'), await use('b')]).toEqual(['send', 'ok'])
+})
+it('promjena emaila bilježi se i bez ranijeg koda', async () => {
+  await db.exec(`update auth.users set email = 'netko@x.hr' where id = '${ANA}'`)
+  expect(await issue('a')).toBe('email_changed')
+  await db.exec(`update account_deletion_codes set email_changed_at = now() - interval '25 hours'`)
+  expect(await issue('a')).toBe('send')
 })
 it('tablicu ne čita nitko izravno, a funkcije zove samo poslužitelj', async () => {
   for (const role of ['anon', 'authenticated', 'service_role']) {
