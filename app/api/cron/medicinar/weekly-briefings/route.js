@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { getEffectiveTier } from '@/lib/billing/getEffectiveTier'
 import { isParentLinkingV2Enabled } from '@/lib/config/featureFlags'
 import { appUrl } from '@/app/utils/appUrl'
 
@@ -95,7 +96,9 @@ export async function GET(request) {
   let waiting
   let incomplete = false
   try {
-    const ownPro = await selectAll(() => supabase.from('profiles').select(SELECT).eq('plan_type', 'pro'), 'id')
+    // Istekli plan ostaje upisan u profilu dok ne stigne sljedeći događaj naplate.
+    const ownPro = (await selectAll(() => supabase.from('profiles').select(`${SELECT}, pro_expires_at`).eq('plan_type', 'pro'), 'id'))
+      .filter(u => getEffectiveTier({ plan_type: 'pro', pro_expires_at: u.pro_expires_at }) === 'pro')
     const done = new Set((await selectAll(
       () => supabase.from('ai_briefings').select('user_id').eq('week_of', mondayOfWeek()), 'user_id',
     )).map(r => r.user_id))
