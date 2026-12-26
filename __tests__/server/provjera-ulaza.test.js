@@ -29,6 +29,7 @@ const add = (over = {}, role = 'authenticated') => {
 beforeEach(async () => {
   db = new PGlite()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
+    alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
     create schema auth; grant usage on schema auth to authenticated;
     create table auth.users (id uuid primary key); insert into auth.users values ('${ME}'), ('${OTHER}');
     create function auth.uid() returns uuid language sql stable as $f$ select nullif(current_setting('test.uid', true), '')::uuid $f$;
@@ -126,18 +127,20 @@ describe('pretplata gosta i prijavljenog korisnika', () => {
   })
   const saveMine = async (over = {}, uid = ME) => {
     const a = { endpoint: good, p256dh, auth, studiji: ['m'], ...over }
-    return (await as('authenticated', 'select public.save_my_push($1, $2, $3, $4, $5, $6) r', [a.endpoint, a.p256dh, a.auth, a.studiji, 'desktop', 'x'.repeat(900)], uid))[0].r
+    return (await as('authenticated', 'select public.save_my_push($1, $2, $3, $4, $5, $6) r', [a.endpoint, a.p256dh, a.auth, a.studiji, 'd'.repeat(40), 'x'.repeat(900)], uid))[0].r
   }
   const owner = () => rows('select user_id, session_id, studij_ids, active, failed_count from push_subscriptions where endpoint = $1', [good])
   it('gost → prijava → uključivanje: isti zapis prelazi korisniku, koji ga dalje sam mijenja i briše', async () => {
     expect(await saveMine()).toBe('ok')
     expect(await save()).toBe('ok')
-    await db.query('update push_subscriptions set active = false, failed_count = 2 where endpoint = $1', [good])
+    await db.query(`update push_subscriptions set active = false, failed_count = 2, failed_since = now() - interval '30 days', last_failed_on = current_date, platform = 'stara', user_agent = 'stari' where endpoint = $1`, [good])
     // Izravan upis, kakav je klijent dosad radio, RLS odbija.
     await expect(as('authenticated', `insert into push_subscriptions (user_id, endpoint, p256dh, auth_key) values ($1, $2, $3, $4)
       on conflict (endpoint) do update set user_id = excluded.user_id`, [ME, good, p256dh, auth])).rejects.toThrow(/row-level security/)
     expect(await saveMine({ studiji: ['n', 'm', 'n'] })).toBe('ok')
     expect(await owner()).toEqual([{ user_id: ME, session_id: null, studij_ids: ['m', 'n'], active: true, failed_count: 0 }])
+    expect(await rows('select failed_since, last_failed_on, platform, length(user_agent) ua from push_subscriptions where endpoint = $1', [good]))
+      .toEqual([{ failed_since: null, last_failed_on: null, platform: 'd'.repeat(32), ua: 512 }])
     expect(await as('authenticated', `update push_subscriptions set studij_ids = '{n}' where endpoint = $1 returning studij_ids`, [good])).toEqual([{ studij_ids: ['n'] }])
     expect(await as('authenticated', 'delete from push_subscriptions where endpoint = $1 returning 1 x', [good])).toHaveLength(1)
   })
