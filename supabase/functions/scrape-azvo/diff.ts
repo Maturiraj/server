@@ -31,13 +31,15 @@ export function diffFromQuery(
 }
 
 /**
- * Prag iz izvora kao broj: 654.3, "654,3", "1.000,5" ili "654,3 bodova". Ono što se može
- * pročitati na dva načina (npr. "1.000") ili nije broj daje null, pa se red ne primjenjuje.
+ * Prag iz izvora kao broj: 654.3, "654,3", "1.000,5" ili "654,3 bodova". Praznina i crtica
+ * znače da praga nema. Sve drugo što nije jednoznačan broj s najviše jednom decimalom
+ * (npr. "1.000", "654,25") prekida uvoz uz poruku, da se vrijednost ne pogodi ni ne zaokruži.
  */
 export function parseThreshold(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value !== 'string') return null
-  const text = value.trim().replace(/\s*bod(\.|ova|a)?$/i, '')
-  if (/^(\d{1,4}|\d\.\d{3})(,\d+)?$/.test(text) && !/^\d\.\d{3}$/.test(text)) return Number(text.replace('.', '').replace(',', '.'))
-  return /^\d{1,4}\.\d{1,2}$/.test(text) ? Number(text) : null
+  if (value == null) return null
+  const text = String(value).trim().replace(/\s*bod(\.|ova|a)?$/i, '')
+  if (/^[-–—]?$/.test(text)) return null
+  if (/^\d{1,4}(\.\d)?$/.test(text)) return Number(text)
+  if (/^(\d{1,4}|\d\.\d{3}),\d$/.test(text)) return Number(text.replace('.', '').replace(',', '.'))
+  throw new Error(`Neispravan prag u izvoru: "${text.slice(0, 40)}"`)
 }

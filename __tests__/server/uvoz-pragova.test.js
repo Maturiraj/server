@@ -108,7 +108,10 @@ describe('usporedba pri uvozu', () => {
     expect(diffThreshold(null, { prag: 0 })).toEqual({ status: 'new' })
   })
   it.each([
-    [654.3, 654.3], ['654,3', 654.3], ['654.3', 654.3], [' 654,25 bodova ', 654.25], ['714', 714], ['1.000,5', 1000.5], ['1000', 1000], [0, 0],
-    ['1.000', null], ['654.123', null], ['654,3 / 700', null], ['', null], ['-', null], [null, null], [undefined, null], [NaN, null],
+    [654.3, 654.3], ['654,3', 654.3], ['654.3', 654.3], [' 654,3 bodova ', 654.3], ['714', 714], ['1.000,5', 1000.5], ['1000', 1000], [0, 0],
+    ['', null], ['-', null], ['–', null], [null, null], [undefined, null],
   ])('prag iz izvora %j čita kao %j', (value, expected) => { expect(parseThreshold(value)).toBe(expected) })
+  it.each(['1.000', '654,25', 654.25, '654.123', '654,3 / 700', 'nema', NaN, -5, true, '6543,', '12345'])('prag %j ne pogađa ni ne zaokružuje, nego prekida uvoz', value => {
+    expect(() => parseThreshold(value)).toThrow(/Neispravan prag u izvoru/)
+  })
 })
