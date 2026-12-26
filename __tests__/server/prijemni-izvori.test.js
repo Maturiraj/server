@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
+import { matchStudij } from '@/lib/prijemni/matcher'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 const dir = resolve(process.cwd(), 'supabase/migrations')
@@ -53,9 +54,19 @@ describe('prijemni prema službenim izvorima', () => {
   })
   it('formule zbrajaju do 1000 bodova', async () => {
     const all = await rows('select id, kalk from studiji_view where kalk is not null order by id')
-    expect(all.map(r => r.id)).toEqual(['afz__arhitektura', 'medri__dentalna', 'mef_zg__medicina'])
+    expect(all.map(r => r.id)).toEqual(['afz__arhitektura', 'medri__dentalna', 'mef_zg__medicina', 'sfzg__dentalna'])
     for (const { id, kalk } of all) {
       expect({ id, max: kalk.ocjene_max + kalk.polja.reduce((n, p) => n + p.max, 0) + (kalk.posebno?.max ?? 0) }).toEqual({ id, max: 1000 })
+    }
+  })
+  it('aplikacija prepoznaje svako polje formule', async () => {
+    const full = Object.fromEntries(['prosjek_r1', 'prosjek_r2', 'prosjek_r3', 'prosjek_r4'].map(k => [k, 5]))
+    for (const k of ['mat_a_pct', 'hrv_a_pct', 'eng_a_pct']) full[k] = 100
+    full.izborni = { bio: 100, kem: 100, fiz: 100, lik: 100 }
+    for (const studij of await rows('select * from studiji_view where kalk is not null')) {
+      full.posebne_provjere = { [`zvs_${studij.fakultet_id}`]: 100 }
+      const result = matchStudij(studij, full)
+      expect({ id: studij.id, bodovi: result.bodovi, missing: result.missing_fields }).toEqual({ id: studij.id, bodovi: 1000, missing: [] })
     }
   })
   it('stari navodi su uklonjeni', async () => {

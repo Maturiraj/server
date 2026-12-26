@@ -4,6 +4,7 @@
 --       na cijeli broj jer je pragovi.prag cjelobrojan
 -- unizg: Sveučilište u Zagrebu, natječaj za upis 2026./2027.
 -- fdmri: Fakultet dentalne medicine Rijeka, uvjeti upisa 2026./2027.
+-- uniri: Sveučilište u Rijeci, natječaj za upis 2026./2027.
 --
 -- Vrijednost bez izvora ostaje prazna.
 begin;
@@ -44,7 +45,7 @@ where p.studij_id = v.id and p.godina = v.godina and p.prag = v.prag
 -- ─── MEF Zagreb ─────────────────────────────────────────────────────────────
 update public.studiji set
   opis = 'Prijemni ispit ima 120 pitanja: 40 iz biologije, 40 iz kemije i 40 iz fizike, ukupno do 600 bodova. Razredbeni prag je 305 bodova (50,83 %) ukupno i 40 % iz svakog predmeta. Prijemni nosi 60 % ukupnih bodova.',
-  kalk = '{"ocjene_max":160,"polja":[{"id":"hrv","label":"Hrvatski (A)","razina":"A","max":80},{"id":"mat","label":"Matematika (A)","razina":"A","max":80},{"id":"eng","label":"Engleski jezik (A)","razina":"A","max":80}],"posebno":{"label":"Prijemni (bio + kem + fiz)","max":600,"napomena":"Unesi ukupan % riješenosti prijemnog. Prag: najmanje 305 od 600 bodova (50,83 %) i 40 % iz svakog predmeta."}}'::jsonb
+  kalk = '{"ocjene_max":160,"polja":[{"id":"hrv","label":"Hrvatski (A)","razina":"A","max":80},{"id":"mat","label":"Matematika (A)","razina":"A","max":80},{"id":"eng","label":"Strani jezik (A)","razina":"A","max":80}],"posebno":{"label":"Prijemni (bio + kem + fiz)","max":600,"napomena":"Unesi ukupan % riješenosti prijemnog. Prag: najmanje 305 od 600 bodova (50,83 %) i 40 % iz svakog predmeta. Kao strani jezik vrednuje se engleski."}}'::jsonb
 where id = 'mef_zg__medicina';
 
 -- Natječaj MEF-a za 2026./2027. ima samo studij medicine. Retci ostaju jer na njih
@@ -80,9 +81,24 @@ where id = 'vef__vet';
 -- Osnovna razina Matematike boduje se s 1,6 puta manje, zato je polje označeno s (A).
 update public.studiji set
   opis = 'Dodatna provjera ima tri testa: likovne i grafičke sposobnosti, percepcija prostora i opća kultura, svaki do 200 bodova. Za upis je potrebno najmanje 250 od 600 bodova ukupno na sva tri testa. Provjera nosi 60 % ukupnih bodova.',
-  predmeti = array['Prostorno mišljenje','Matematika'],
+  trajanje_god = 3, predmeti = array['Prostorno mišljenje','Matematika'],
   kalk = '{"ocjene_max":150,"polja":[{"id":"hrv","label":"Hrvatski (A)","razina":"A","max":25},{"id":"mat","label":"Matematika (A)","razina":"A","max":200},{"id":"lik","label":"Likovna umjetnost","razina":"izb","max":25}],"posebno":{"label":"Dodatna provjera (likovno + prostor + kultura)","max":600,"napomena":"Unesi ukupan % na tri testa. Prag: najmanje 250 od 600 bodova. Likovna umjetnost nije uvjet, ali donosi bodove."}}'::jsonb
 where id = 'afz__arhitektura';
+
+-- ─── SFZG ───────────────────────────────────────────────────────────────────
+update public.studiji set
+  predmeti = array['Biologija','Fizika','Kemija','Psihomotorika'],
+  opis = 'Upis prema uspjehu u srednjoj školi, državnoj maturi i testu psihomotorike. Uvjet su položeni Hrvatski, Matematika i Engleski (viša razina) te Biologija, Fizika i Kemija. Test psihomotorike nosi do 100 bodova, a prag je 15.',
+  napomena = 'Prijava za test psihomotorike podnosi se Fakultetu, odvojeno od prijave na studij.',
+  kalk = '{"ocjene_max":220,"polja":[{"id":"hrv","label":"Hrvatski (A)","razina":"A","max":100},{"id":"mat","label":"Matematika (A)","razina":"A","max":40},{"id":"eng","label":"Strani jezik (A)","razina":"A","max":90},{"id":"bio","label":"Biologija","razina":"izb","max":150},{"id":"fiz","label":"Fizika","razina":"izb","max":150},{"id":"kem","label":"Kemija","razina":"izb","max":150}],"posebno":{"label":"Test psihomotorike","max":100,"napomena":"Unesi % na testu psihomotorike. Prag: najmanje 15 od 100 bodova. Kao strani jezik vrednuje se engleski."}}'::jsonb
+where id = 'sfzg__dentalna';
+
+-- ─── KIF ────────────────────────────────────────────────────────────────────
+update public.studiji set
+  predmeti = array['Plivanje','Motorička znanja'],
+  opis = 'Razredbeni ispit ima provjeru plivanja i provjeru motoričkih znanja iz devet sportova, do 450 bodova. Prag je 162 boda. Tko ne zadovolji na plivanju, ne nastavlja postupak.',
+  napomena = 'Vrhunski sportaši I. i II. kategorije polažu samo provjeru plivanja.'
+where id = 'kif__kineziologija';
 
 -- ─── Rijeka ─────────────────────────────────────────────────────────────────
 -- Natječaj Sveučilišta u Rijeci ne navodi bodovanje za Medicinu, a drugi službeni
@@ -90,10 +106,12 @@ where id = 'afz__arhitektura';
 update public.studiji set
   opis = 'Upis prema uspjehu u srednjoj školi i državnoj maturi. Bodovanje još nije potvrđeno na službenom izvoru.',
   napomena = 'Uvjete provjeri na stranicama Medicinskog fakulteta u Rijeci i u sustavu za prijavu na studije.',
-  kalk = null
+  tip_upisa = 'matura', tip_upisa_label = 'Matura', ispit = null, ispit_iso = null, kalk = null
 where id = 'medri__medicina';
 
 update public.studiji set
+  tip_upisa = 'elim_test', tip_upisa_label = 'Matura + test psihomotorike', ispit = 'Test psihomotorike — 30. lipnja 2026', ispit_iso = '2026-06-30',
+  napomena = 'Tko ne pristupi testu, nema pravo upisa. Prag je 45 od 150 bodova na testu.',
   opis = 'Upis prema uspjehu u srednjoj školi (15 %), državnoj maturi (75 %) i testu psihomotoričkih sposobnosti (10 %). Biologija, Fizika i Kemija nose po 20 %.',
   predmeti = array['Biologija','Fizika','Kemija','Psihomotorika'],
   kalk = '{"ocjene_max":150,"polja":[{"id":"hrv","label":"Hrvatski (A)","razina":"A","max":50},{"id":"mat","label":"Matematika (A)","razina":"A","max":50},{"id":"eng","label":"Strani jezik (A)","razina":"A","max":50},{"id":"bio","label":"Biologija","razina":"izb","max":200},{"id":"fiz","label":"Fizika","razina":"izb","max":200},{"id":"kem","label":"Kemija","razina":"izb","max":200}],"posebno":{"label":"Test psihomotoričkih sposobnosti","max":100,"napomena":"Unesi % na testu psihomotorike."}}'::jsonb
