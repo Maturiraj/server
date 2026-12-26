@@ -8,7 +8,15 @@
 --
 -- Stanje i dalje čita i provjerava poslužitelj iz Stripea; funkcije ne znaju je
 -- li primljeno stanje najnovije.
+--
+-- Po korisniku i planu vrijedi najviše jedna aktivna pretplata: ona s najkasnijim
+-- istekom. Ostale koje Stripe i dalje vodi kao aktivne upisuju se kao inactive, a
+-- njihov Stripe status čuva held_status, pa preuzimaju plan čim prva prestane.
+-- Ishod zato ne ovisi o redoslijedu kojim Stripe događaji stignu.
 begin;
+
+alter table public.subscriptions add column if not exists held_status text
+  constraint subscriptions_held_status_check check (held_status in ('active', 'trialing'));
 
 -- Najbolja aktivna pretplata: viši važeći plan, zatim kasniji istek (bez isteka
 -- je najkasniji). Isto pravilo kao pickBestSubscription u modulu pretplate.
@@ -22,6 +30,19 @@ declare
 begin
   perform 1 from public.profiles p where p.id = p_user_id for update;
   if not found then raise exception 'BILLING_PROFILE_NOT_FOUND'; end if;
+
+  -- Prvo se zatvara višak pretplata, tek zatim otvara odabrana: obratnim redom
+  -- bi na trenutak postojale dvije aktivne.
+  update public.subscriptions s set held_status = s.status, status = 'inactive'
+  where s.user_id = p_user_id and s.status in ('active', 'trialing') and s.id <> (
+    select b.id from public.subscriptions b
+    where b.user_id = p_user_id and b.plan = s.plan and (b.status in ('active', 'trialing') or b.held_status is not null)
+    order by b.current_period_end desc nulls first, b.id limit 1);
+  update public.subscriptions s set status = s.held_status, held_status = null
+  where s.user_id = p_user_id and s.held_status is not null and s.id = (
+    select b.id from public.subscriptions b
+    where b.user_id = p_user_id and b.plan = s.plan and (b.status in ('active', 'trialing') or b.held_status is not null)
+    order by b.current_period_end desc nulls first, b.id limit 1);
 
   select s.plan, s.current_period_end into v_plan, v_expires
   from public.subscriptions s
@@ -47,6 +68,8 @@ create or replace function public.apply_subscription_state(
 ) returns table (plan_type text, pro_expires_at timestamptz)
 language plpgsql security definer set search_path = pg_catalog as $$
 #variable_conflict use_column
+declare
+  v_held text := case when p_status in ('active', 'trialing') then p_status end;
 begin
   if p_user_id is null or nullif(p_subscription_id, '') is null
      or p_plan is null or p_plan not in ('starter', 'pro')
@@ -57,11 +80,13 @@ begin
   perform 1 from public.profiles p where p.id = p_user_id for update;
   if not found then raise exception 'BILLING_PROFILE_NOT_FOUND'; end if;
 
+  -- Aktivna se upisuje kao pričuvna; refresh_profile_plan bira koja vrijedi.
   insert into public.subscriptions as s
-    (user_id, plan, status, stripe_customer_id, stripe_subscription_id, current_period_end, updated_at)
-  values (p_user_id, p_plan, p_status, p_customer_id, p_subscription_id, p_period_end, now())
+    (user_id, plan, status, held_status, stripe_customer_id, stripe_subscription_id, current_period_end, updated_at)
+  values (p_user_id, p_plan, case when v_held is null then p_status else 'inactive' end, v_held, p_customer_id, p_subscription_id, p_period_end, now())
   on conflict (stripe_subscription_id) do update
-    set plan = excluded.plan, status = excluded.status, stripe_customer_id = excluded.stripe_customer_id,
+    set plan = excluded.plan, status = excluded.status, held_status = excluded.held_status,
+        stripe_customer_id = excluded.stripe_customer_id,
         current_period_end = excluded.current_period_end, updated_at = excluded.updated_at
     where s.user_id = excluded.user_id;
   -- Pretplata ne prelazi drugom korisniku.
@@ -83,7 +108,7 @@ begin
   if not found then raise exception 'BILLING_PROFILE_NOT_FOUND'; end if;
 
   update public.subscriptions s
-     set status = 'inactive', current_period_end = now(), updated_at = now()
+     set status = 'inactive', held_status = null, current_period_end = now(), updated_at = now()
    where s.stripe_subscription_id = p_subscription_id;
   perform public.refresh_profile_plan(v_user);
   return true;

@@ -68,6 +68,57 @@ describe('stanje pretplate', () => {
     expect(await profile()).toEqual({ plan_type: null, pro_expires_at: null })
     expect(await cancel('nepoznata')).toBe(false)
   })
+  describe.each([['active'], ['active', 'trialing']])('uz jedinstveni indeks za status %s %s', (...statuses) => {
+    beforeAll(() => db.exec(`create unique index subscriptions_one_active_plan_per_user_idx on public.subscriptions (user_id, plan)
+      where status in (${statuses.map(s => `'${s}'`)})`))
+    afterAll(() => db.exec('drop index public.subscriptions_one_active_plan_per_user_idx'))
+    const state = async () => Object.fromEntries((await rows('select stripe_subscription_id id, status, held_status from subscriptions'))
+      .map(r => [r.id, r.held_status ? `čeka:${r.held_status}` : r.status]))
+    const daysLeft = async () => Math.round(((await profile()).pro_expires_at - Date.now()) / 86400_000)
+
+    it('nova pretplata istog plana zamjenjuje staru, i kad događaji stignu obratno', async () => {
+      for (const order of [['stara', 'nova'], ['nova', 'stara'], ['stara', 'nova', 'stara', 'nova', 'stara']]) {
+        await db.exec('delete from subscriptions')
+        for (const id of order) expect(await apply(id, 'pro', 'active', id === 'nova' ? 30 : 10)).toBe('pro')
+        expect(await state()).toEqual({ stara: 'čeka:active', nova: 'active' })
+        expect(await daysLeft()).toBe(30)
+      }
+    })
+    it('otkaz stare ne dira novu, a otkaz nove vraća staru koja još traje', async () => {
+      await apply('stara', 'pro', 'trialing', 10); await apply('nova', 'pro', 'active', 30)
+      expect(await cancel('nova')).toBe(true)
+      expect(await state()).toEqual({ stara: 'trialing', nova: 'inactive' })
+      expect(await daysLeft()).toBe(10)
+      await apply('nova', 'pro', 'active', 30)
+      expect(await cancel('stara')).toBe(true)
+      expect(await state()).toEqual({ stara: 'inactive', nova: 'active' })
+      expect(await cancel('nova')).toBe(true)
+      expect(await state()).toEqual({ stara: 'inactive', nova: 'inactive' })
+      expect((await profile()).plan_type).toBeNull()
+    })
+    it('neplaćena nova pretplata ne zatvara staru, a stara koja prestane ne vraća se', async () => {
+      await apply('stara', 'pro', 'active', 10)
+      expect(await apply('nova', 'pro', 'incomplete', 30)).toBe('pro')
+      expect(await state()).toEqual({ stara: 'active', nova: 'incomplete' })
+      await apply('nova', 'pro', 'active', 30)
+      await apply('stara', 'pro', 'past_due', 10)
+      await cancel('nova')
+      expect(await state()).toEqual({ stara: 'past_due', nova: 'inactive' })
+    })
+    it('promjena plana oslobađa mjesto pričuvnoj, a planovi i korisnici ne smetaju jedni drugima', async () => {
+      await apply('a', 'pro', 'active', 30); await apply('b', 'pro', 'active', 10); await apply('l', 'pro', 'active', 5, LUKA)
+      expect(await apply('a', 'starter', 'active', 30)).toBe('pro')
+      expect(await state()).toEqual({ a: 'active', b: 'active', l: 'active' })
+      expect(await daysLeft()).toBe(10)
+      expect(await apply('b', 'starter', 'active', 40)).toBe('starter')
+      expect(await state()).toEqual({ a: 'čeka:active', b: 'active', l: 'active' })
+    })
+    it('jednak istek i pretplate bez isteka ostavljaju točno jednu aktivnu', async () => {
+      for (const id of ['a', 'b', 'c']) await apply(id, 'pro', 'active', null)
+      expect(Object.values(await state()).sort()).toEqual(['active', 'čeka:active', 'čeka:active'])
+      expect((await profile()).pro_expires_at).toBeNull()
+    })
+  })
   it('neispravan ulaz, nepoznat korisnik i tuđa pretplata ne mijenjaju ništa', async () => {
     await apply('a', 'pro', 'active', 30)
     await expect(apply('b', 'free', 'active', 30)).rejects.toThrow('BILLING_STATE_INVALID')
