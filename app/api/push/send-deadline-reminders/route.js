@@ -3,8 +3,8 @@ import { createClient } from '@supabase/supabase-js'
 import webpush from 'web-push'
 import { continueCron } from '@/app/utils/cronNastavak'
 
-// Obavijesti idu u serijama po id-u pretplate. Kad ponestane vremena, ostatak
-// preuzima novi poziv; već poslane preskače last_sent_at.
+// Obavijesti idu u skupinama, redom po id-u pretplate. Kad ponestane vremena,
+// ostatak preuzima novi poziv; poslane preskače push_deadline_log.
 export const maxDuration = 60
 const PAGE = 200
 const PARALLEL = 20
@@ -92,107 +92,95 @@ export async function GET(request) {
   }
 
   const results = { sent: 0, failed: 0, skipped: 0, errors: [] }
+  const byId = new Map(studiji.map(s => [s.id, s]))
 
-  async function notify(sub) {
-    for (const studijId of sub.studij_ids || []) {
-      const studij = studiji.find(s => s.id === studijId)
-      if (!studij) continue
+  // Sve obavijesti koje pretplati danas pripadaju.
+  const due = sub => [...new Set(sub.studij_ids || [])].flatMap(studijId => {
+    const studij = byId.get(studijId)
+    if (!studij) return []
+    return ['prijava', 'ispit'].flatMap(kind => {
+      const iso = studij[kind === 'prijava' ? 'prijava_do_iso' : 'ispit_iso']
+      if (!iso) return []
+      const msUntil = new Date(iso).getTime() - now.getTime()
+      // Matchamo li jedan od target days-ova s tolerancijom?
+      const days = daysAhead.find(d => Math.abs(msUntil - d * 86400000) < tolerance)
+      return days === undefined ? [] : [{ sub, studij, kind, days, deadline: String(iso).slice(0, 10) }]
+    })
+  })
 
-      // Provjeri oba deadline-a
-      for (const kind of ['prijava', 'ispit']) {
-        const isoField = kind === 'prijava' ? 'prijava_do_iso' : 'ispit_iso'
-        const labelField = kind === 'prijava' ? 'prijava_do' : 'ispit'
-        const iso = studij[isoField]
-        if (!iso) continue
+  const claimOf = ({ sub, studij, kind, days, deadline }) =>
+    ({ subscription_id: sub.id, studij_id: studij.id, kind, deadline, days_before: days })
+  const keyOf = c => [c.subscription_id, c.studij_id, c.kind, c.deadline, c.days_before].join('|')
 
-        const deadline = new Date(iso)
-        const msUntil = deadline.getTime() - now.getTime()
-        const daysUntil = Math.round(msUntil / 86400000)
+  async function send(job) {
+    const { sub, studij, kind, days } = job
+    const what = kind === 'prijava' ? 'prijava' : 'ispit'
+    const when = studij[kind === 'prijava' ? 'prijava_do' : 'ispit']
+    const payload = {
+      title: days <= 1
+        ? `\u23f0 SUTRA: ${what} za ${studij.fak_short}`
+        : `\ud83d\udcc5 ${studij.fak_short} \u2014 ${what} za ${days} dana`,
+      body: kind === 'prijava' ? `${studij.naziv}: zatvara se prijava ${when}.` : `${studij.naziv}: ispit je ${when}.`,
+      level: days <= 1 ? 'critical' : 'urgent',
+      tag: `deadline-${studij.id}-${kind}`,
+      url: `/prijemni?studij=${studij.id}&tab=datumi`,
+      studij_id: studij.id,
+    }
+    try {
+      await webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth_key } },
+        JSON.stringify(payload),
+        { timeout: SEND_TIMEOUT_MS }
+      )
+      results.sent++
+      await supabase.from('push_subscriptions').update({ last_sent_at: now.toISOString() }).eq('id', sub.id)
+    } catch (err) {
+      results.failed++
+      results.errors.push({ endpoint: sub.endpoint.slice(-20), error: err.message })
+      // Neuspjelu smije poslati ponovljeni poziv.
+      await supabase.from('push_deadline_log').delete().match(claimOf(job))
 
-        // Matchamo li jedan od target days-ova s tolerancijom?
-        const shouldSend = daysAhead.some(d => {
-          const targetMs = d * 86400000
-          return Math.abs(msUntil - targetMs) < tolerance
-        })
-
-        if (!shouldSend) continue
-
-        // Idempotency: provjeri smo li već poslali za ovaj studij+kind+day mark
-        // (jednostavna provjera: last_sent_at iz istog day windowa)
-        if (sub.last_sent_at) {
-          const lastSent = new Date(sub.last_sent_at)
-          if ((now.getTime() - lastSent.getTime()) < 20 * 3600 * 1000) {
-            results.skipped++
-            continue
-          }
-        }
-
-        const level = daysUntil <= 1 ? 'critical' : 'urgent'
-        const title = daysUntil <= 1
-          ? `\u23f0 SUTRA: ${kind === 'prijava' ? 'prijava' : 'ispit'} za ${studij.fak_short}`
-          : `\ud83d\udcc5 ${studij.fak_short} \u2014 ${kind === 'prijava' ? 'prijava' : 'ispit'} za ${daysUntil} dana`
-        const body = kind === 'prijava'
-          ? `${studij.naziv}: zatvara se prijava ${studij[labelField]}.`
-          : `${studij.naziv}: ispit je ${studij[labelField]}.`
-
-        const payload = {
-          title, body,
-          level,
-          tag: `deadline-${studij.id}-${kind}`,
-          url: `/prijemni?studij=${studij.id}&tab=datumi`,
-          studij_id: studij.id,
-        }
-
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint: sub.endpoint,
-              keys: { p256dh: sub.p256dh, auth: sub.auth_key },
-            },
-            JSON.stringify(payload),
-            { timeout: SEND_TIMEOUT_MS }
-          )
-
-          await supabase
-            .from('push_subscriptions')
-            .update({ last_sent_at: now.toISOString() })
-            .eq('id', sub.id)
-
-          results.sent++
-        } catch (err) {
-          results.failed++
-          results.errors.push({ endpoint: sub.endpoint.slice(-20), error: err.message })
-
-          // Deaktiviraj expired subscription-e
-          if (err.statusCode === 404 || err.statusCode === 410) {
-            await supabase
-              .from('push_subscriptions')
-              .update({ active: false })
-              .eq('id', sub.id)
-          }
-        }
+      // Deaktiviraj expired subscription-e
+      if (err.statusCode === 404 || err.statusCode === 410) {
+        await supabase.from('push_subscriptions').update({ active: false }).eq('id', sub.id)
       }
     }
   }
 
-  let last = cursor
+  const broken = (what, error) => {
+    console.error(`[send-deadline-reminders] ${what}:`, error.message)
+    return NextResponse.json({ ...results, error: 'Interna greška.' }, { status: 500 })
+  }
+
+  let last = cursor // zadnja pretplata čije su sve obavijesti obrađene
+  let groups = 0
   while (true) {
     const query = supabase.from('push_subscriptions').select('*').eq('active', true)
     const { data: subs, error } = await (last ? query.gt('id', last) : query).order('id').limit(PAGE)
-    if (error) {
-      console.error('[send-deadline-reminders] pretplate:', error.message)
-      return NextResponse.json({ ...results, error: 'Interna greška.' }, { status: 500 })
-    }
+    if (error) return broken('pretplate', error)
 
-    for (let n = 0; n < subs.length; n += PARALLEL) {
-      if (last !== cursor && Date.now() - started > START_LIMIT_MS) {
-        await continueCron(PATH, last)
+    const jobs = subs.flatMap(due)
+    for (let n = 0; n < jobs.length; n += PARALLEL) {
+      // Barem jedna skupina po pozivu, da niz uvijek napreduje.
+      if (groups++ && Date.now() - started > START_LIMIT_MS) {
+        await continueCron(PATH, { nastavak: last ?? '' })
         return NextResponse.json({ ...results, continued: true })
       }
-      const group = subs.slice(n, n + PARALLEL)
-      await Promise.all(group.map(notify))
-      last = group[group.length - 1].id
+      const group = jobs.slice(n, n + PARALLEL)
+      const { data: claimed, error: claimError } = await supabase.from('push_deadline_log')
+        .upsert(group.map(claimOf), { onConflict: 'subscription_id,studij_id,kind,deadline,days_before', ignoreDuplicates: true })
+        .select('subscription_id, studij_id, kind, deadline, days_before')
+      if (claimError) return broken('zapis slanja', claimError)
+      const mine = new Set(claimed.map(keyOf))
+      const own = group.filter(job => mine.has(keyOf(claimOf(job))))
+      results.skipped += group.length - own.length
+      await Promise.all(own.map(send))
+
+      const next = jobs[n + PARALLEL]?.sub.id
+      const done = group.filter(job => job.sub.id !== next).at(-1)
+      if (done) last = done.sub.id
     }
     if (subs.length < PAGE) return NextResponse.json(results)
+    last = subs[subs.length - 1].id
   }
 }

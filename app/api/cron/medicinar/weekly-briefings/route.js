@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { isParentLinkingV2Enabled } from '@/lib/config/featureFlags'
 import { appUrl } from '@/app/utils/appUrl'
+import { continueCron } from '@/app/utils/cronNastavak'
 
 // Jedan poziv obrađuje koliko stigne, a ostatak pokreće u novom. Gdje je stao, zna
 // se iz ai_briefings: ponovljeni poziv preskače korisnike koji pregled za ovaj
@@ -157,16 +158,7 @@ export async function GET(request) {
   }
 
   if (results.remaining > 0) {
-    // Sljedeća serija radi u vlastitom pozivu; njezin se odgovor ne čeka.
-    try {
-      const next = await fetch(`${appUrl()}${PATH}?niz=${holder}&nastavak=${encodeURIComponent(last)}`, {
-        headers: { 'Authorization': `Bearer ${cronSecret}` },
-        signal: AbortSignal.timeout(3_000),
-      })
-      if (!next.ok) console.error('[weekly-briefings] nastavak:', next.status)
-    } catch (error) {
-      if (error?.name !== 'TimeoutError') console.error('[weekly-briefings] nastavak:', error?.message)
-    }
+    await continueCron(PATH, { niz: holder, nastavak: last })
   } else await release()
 
   return incomplete
