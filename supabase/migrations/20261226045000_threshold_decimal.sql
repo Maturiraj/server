@@ -1,5 +1,5 @@
--- Bodovni prag je decimalan (npr. 654,3). numeric bez zadanog broja decimala ništa ne
--- zaokružuje. Postojeće cijele vrijednosti ostaju iste dok ih ne zamijeni izvor.
+-- Bodovni prag ima najviše jednu decimalu (npr. 654,3). numeric(6,1) bi višak tiho zaokružio,
+-- pa je stupac numeric, a vrijednost s više decimala odbija ograničenje. Postojeće cijele vrijednosti ostaju iste dok ih ne zamijeni izvor.
 begin;
 
 do $$
@@ -33,5 +33,10 @@ begin
   revoke all on public.studiji_view from public, anon, authenticated, service_role;
   for i in 1 .. cardinality(v_grants) loop execute v_grants[i]; end loop;
 end $$;
+
+alter table public.pragovi         drop constraint if exists pragovi_prag_decimala;
+alter table public.pragovi         add  constraint pragovi_prag_decimala check (prag = round(prag, 1));
+alter table public.pragovi_staging drop constraint if exists pragovi_staging_prag_decimala;
+alter table public.pragovi_staging add  constraint pragovi_staging_prag_decimala check (prag = round(prag, 1));
 
 commit;
