@@ -4,33 +4,41 @@
 -- izvršava se u istoj transakciji: ili nestane cijeli račun ili ništa.
 begin;
 
--- 1) Tri veze na auth.users nisu imale pravilo, pa su blokirale brisanje računa
---    koji je pregledavao pragove. Podaci o pragovima ostaju, bez osobe.
+-- 1) Veza bez pravila blokira brisanje računa. Podaci o pragovima ostaju bez osobe, a
+--    osobni se brišu s računom. Naziv i odredište veze ostaju kakvi jesu, jer se na
+--    postojećoj bazi razlikuju od zadanih (npr. subscriptions vodi na profiles).
 do $$
 declare
   v_link record;
-  v_name text;
+  v_rest text;
 begin
   for v_link in
-    select * from (values
-      ('public.pragovi_staging'::regclass, 'reviewed_by'),
-      ('public.pragovi_audit'::regclass,   'changed_by'),
-      ('public.pragovi'::regclass,         'last_verified_by')
-    ) as t(tbl, col)
+    select c.conname, c.conrelid::regclass as tbl, a.attname as col, c.confrelid::regclass as target, f.attname as target_col, t.rule
+    from (values
+      ('pragovi_staging', 'reviewed_by',      'set null'),
+      ('pragovi_audit',   'changed_by',       'set null'),
+      ('pragovi',         'last_verified_by', 'set null'),
+      ('profiles',        'parent_id',        'set null'),
+      ('profiles',        'id',               'cascade'),
+      ('subscriptions',   'user_id',          'cascade')
+    ) as t(tbl, col, rule)
+    join pg_constraint c on c.conrelid = to_regclass('public.' || t.tbl) and c.contype = 'f'
+      and c.confrelid in ('auth.users'::regclass, 'public.profiles'::regclass)
+    join pg_attribute a on a.attrelid = c.conrelid and c.conkey = array[a.attnum] and a.attname = t.col
+    join pg_attribute f on f.attrelid = c.confrelid and c.confkey = array[f.attnum]
+    where c.confdeltype <> case t.rule when 'cascade' then 'c' else 'n' end
   loop
-    -- Naziv ograničenja na postojećoj bazi može biti drugačiji od zadanog.
-    for v_name in
-      select c.conname from pg_constraint c
-      join pg_attribute a on a.attrelid = c.conrelid and c.conkey = array[a.attnum]
-      where c.contype = 'f' and c.conrelid = v_link.tbl
-        and c.confrelid = 'auth.users'::regclass and a.attname = v_link.col
-    loop
-      execute format('alter table %s drop constraint %I', v_link.tbl, v_name);
-    end loop;
-    execute format(
-      'alter table %s add constraint %I foreign key (%I) references auth.users(id) on delete set null',
-      v_link.tbl, (select relname from pg_class where oid = v_link.tbl) || '_' || v_link.col || '_fkey', v_link.col);
+    execute format('alter table %s drop constraint %I', v_link.tbl, v_link.conname);
+    execute format('alter table %s add constraint %I foreign key (%I) references %s (%I) on delete %s',
+      v_link.tbl, v_link.conname, v_link.col, v_link.target, v_link.target_col, v_link.rule);
   end loop;
+
+  -- Nepoznata veza: bolje da padne ova migracija nego brisanje računa.
+  select string_agg(format('%s (%s)', c.conrelid::regclass, c.conname), ', ') into v_rest
+  from pg_constraint c join pg_class r on r.oid = c.conrelid
+  where c.contype = 'f' and c.confrelid in ('auth.users'::regclass, 'public.profiles'::regclass)
+    and c.confdeltype in ('a', 'r') and r.relnamespace = 'public'::regnamespace;
+  if v_rest is not null then raise exception 'Veze bez pravila brisanja: %', v_rest; end if;
 end $$;
 
 -- 2) Ono što ON DELETE ne može: prazna obitelj, tuđi poziv na email obrisanog

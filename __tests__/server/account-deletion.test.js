@@ -12,11 +12,11 @@ const ANA = id(1), MAMA = id(2), LUKA = id(3), TATA = id(4), FAMILY = id(90), SO
 let db
 const rows = async (sql, params) => (await db.query(sql, params)).rows
 
-// Sve kolone koje vode na auth.users.
+// Sve kolone koje vode na račun, izravno ili preko profila.
 const links = () => rows(`
   select c.conrelid::regclass::text as tbl, a.attname as col, c.confdeltype as rule
   from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
-  where c.contype = 'f' and c.confrelid = 'auth.users'::regclass order by 1, 2`)
+  where c.contype = 'f' and c.confrelid in ('auth.users'::regclass, 'profiles'::regclass) order by 1, 2`)
 
 // Po jedan redak u svakoj tablici povezanoj s korisnikom.
 const seed = u => `
@@ -81,6 +81,15 @@ beforeAll(async () => {
     create function auth.jwt() returns jsonb language sql stable as $f$ select '{}'::jsonb $f$;
   `)
   for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
+    if (file === THIS) {
+      // Postojeća baza: iste veze bez pravila, a pretplata vodi na profil.
+      await db.exec(`alter table profiles drop constraint profiles_id_fkey, add constraint profiles_id_fkey foreign key (id) references auth.users(id);
+        alter table profiles add column if not exists parent_id uuid constraint profiles_parent_id_fkey references profiles(id);
+        alter table subscriptions drop constraint subscriptions_user_id_fkey, add constraint subscriptions_user_id_fkey foreign key (user_id) references profiles(id);
+        create table nepoznata (user_id uuid references profiles(id))`)
+      await expect(db.exec(readFileSync(resolve(dir, file), 'utf8'))).rejects.toThrow(/Veze bez pravila brisanja: nepoznata/)
+      await db.exec('rollback; drop table nepoznata')
+    }
     await db.exec(readFileSync(resolve(dir, file), 'utf8'))
   }
   // Ponovljena primjena ne smije pasti.
@@ -97,6 +106,7 @@ beforeAll(async () => {
       values ('${MAMA}', '${ANA}', 'ana@x.hr', 'linked', now(), 'v2', now());
     insert into parent_children (parent_id, child_email) values ('${TATA}', ' ANA@x.hr'), ('${TATA}', 'luka@x.hr');
     ${seed(ANA)} ${seed(LUKA)}
+    update profiles set parent_id = '${MAMA}' where id in ('${ANA}', '${LUKA}');
   `)
 }, 60_000)
 afterAll(() => db?.close())
@@ -106,6 +116,12 @@ describe('brisanje računa', () => {
     const all = await links()
     expect(all.length).toBeGreaterThan(40)
     expect(all.filter(l => !['c', 'n'].includes(l.rule))).toEqual([])
+  })
+
+  it('veza na postojećoj bazi zadržava naziv i odredište', async () => {
+    expect(await rows(`select conname::text n, confrelid::regclass::text t, confdeltype::text d from pg_constraint
+      where conname in ('profiles_id_fkey', 'profiles_parent_id_fkey', 'subscriptions_user_id_fkey') order by 1`)).toEqual([
+      { n: 'profiles_id_fkey', t: 'auth.users', d: 'c' }, { n: 'profiles_parent_id_fkey', t: 'profiles', d: 'n' }, { n: 'subscriptions_user_id_fkey', t: 'profiles', d: 'c' }])
   })
 
   it('primjer pokriva svaku povezanu tablicu, i novu', async () => {
