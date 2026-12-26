@@ -124,7 +124,7 @@ describe('potvrda poslužitelja', () => {
   it('jedan pokušaj simulatora osvježava najviše 12 predmeta', async () => {
     const breakdown = JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`p${i}`, { pct: 1 }])))
     await db.query(`insert into simulator_attempts (user_id, predmeti, question_count, time_limit_s, question_ids, breakdown) values ('${ANA}', '{m}', 1, 1, '{q}', $1)`, [breakdown])
-    await as('authenticated', `update simulator_attempts set status = 'completed'`)
+    await as('service_role', `update simulator_attempts set status = 'completed'`)
     expect(await rows('select count(*)::int n from user_predmet_progress where user_id = $1', [ANA])).toEqual([{ n: 12 }])
   })
   it('zbroj koji ne stigne u roku ne ruši upis', async () => {
