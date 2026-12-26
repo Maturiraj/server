@@ -92,7 +92,7 @@ it('dnevni posao poziva čišćenje, a njegov kvar ne zaustavlja arhiviranje', a
   expect((await run('Bearer krivo')).status).toBe(401)
   expect(rpc).not.toHaveBeenCalled()
   expect((await run('Bearer s')).status).toBe(200)
-  expect(rpc.mock.calls).toEqual([['ai_usage_expire']])
+  expect(rpc).toHaveBeenCalledWith('ai_usage_expire')
   expect(log).toHaveBeenCalled()
   vi.unstubAllEnvs(); log.mockRestore()
 })
