@@ -27,6 +27,14 @@ beforeAll(async () => {
   // Postojeća baza može imati i šire politike i prava po stupcima.
   await db.exec(`create policy vlastiti on profiles for all to authenticated using (auth.uid() = id) with check (auth.uid() = id);
     grant insert (id, full_name) on profiles to authenticated;`)
+  await db.exec(readFileSync(dir + M, 'utf8')) // bez objekata kojih u repozitoriju nema
+  await db.exec(`create table user_subscriptions (id int); create table content_import_jobs (id int);
+    create view active_subscriptions as select 1 as id;
+    create function create_user_notification(uuid, text) returns int language sql as 'select 1';
+    create function anonymize_user_analytics(uuid) returns int language sql as 'select 1';
+    create function check_and_increment_ai_usage(uuid, int) returns int language sql as 'select 1';
+    create function start_pro_trial() returns int language sql as 'select 1';
+    create function druga(uuid) returns int language sql as 'select 1';`)
   await db.exec(readFileSync(dir + M, 'utf8'))
   await db.exec(readFileSync(dir + M, 'utf8'))
 }, 60_000)
@@ -54,4 +62,16 @@ it('korisnik čita i mijenja dopuštena polja, ali redak ne stvara i ne briše',
 it('poslužitelj zadržava prava', async () => {
   expect(await kao('service_role', '', `update profiles set plan_type = 'pro' returning plan_type`)).toEqual([{ plan_type: 'pro' }])
   expect(await kao('service_role', '', 'delete from profiles returning id')).toEqual([{ id: ANA }])
+})
+it('interne tablice, poglede i funkcije koristi samo poslužitelj', async () => {
+  const objekti = ['user_subscriptions', 'content_import_jobs', 'active_subscriptions', 'conversion_rates', 'event_stats_daily', 'funnel_prijemni']
+  expect(await rows(`select t, r from unnest($1::text[]) t, unnest(array['anon', 'authenticated']) r
+    where has_table_privilege(r, t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')`, [objekti])).toEqual([])
+  expect(await rows(`select t from unnest($1::text[]) t where not has_table_privilege('service_role', t, 'SELECT')`, [objekti])).toEqual([])
+  expect(await rows(`select relname::text t from pg_class where relname in ('user_subscriptions', 'content_import_jobs') and not relrowsecurity`)).toEqual([])
+  const smije = await rows(`select p.proname::text f, string_agg(r, ',' order by r) r from pg_proc p, unnest(array['anon', 'authenticated', 'service_role']) r
+    where p.proname in ('create_user_notification', 'anonymize_user_analytics', 'check_and_increment_ai_usage', 'druga') and has_function_privilege(r, p.oid, 'EXECUTE') group by 1 order by 1`)
+  expect(smije).toEqual([{ f: 'anonymize_user_analytics', r: 'service_role' }, { f: 'check_and_increment_ai_usage', r: 'service_role' },
+    { f: 'create_user_notification', r: 'service_role' }, { f: 'druga', r: 'anon,authenticated,service_role' }])
+  await expect(kao('authenticated', ANA, 'select start_pro_trial()')).rejects.toThrow(/permission denied/)
 })
