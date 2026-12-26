@@ -1,6 +1,7 @@
 // supabase/functions/weekly-reminder/index.ts
 // Pokreće se jednom tjedno (ponedjeljak, 8:00 CET)
 // Deploy: supabase functions deploy weekly-reminder
+// Poziv: POST s "Authorization: Bearer <SUPABASE_SERVICE_ROLE_KEY>", kao scrape-azvo.
 
 // @deno-types="npm:@supabase/supabase-js@2"
 // @ts-ignore — Deno URL import, not resolvable by tsc
@@ -195,9 +196,16 @@ function buildEmailHtml(data: {
 
 // ── Glavni handler ──────────────────────────────────────────────
 Deno.serve(async (req: Request) => {
-  // Prihvati i POST (cron) i GET (manual trigger za testiranje)
-  if (req.method !== 'POST' && req.method !== 'GET') {
-    return new Response('Method not allowed', { status: 405 })
+  if (req.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } })
+  }
+  // Samo raspored: anon ključ prolazi provjeru JWT-a na gatewayu, pa ona nije dovoljna.
+  const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (!secret || req.headers.get('Authorization') !== `Bearer ${secret}`) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    })
   }
 
   const danaDoMature = daysUntil(MATURA_DATE)
