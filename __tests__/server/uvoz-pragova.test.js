@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { diffFromQuery, diffThreshold, parseThreshold } from '@/supabase/functions/scrape-azvo/diff'
 
@@ -10,7 +10,7 @@ const RANIJE = '00000000-0000-4000-8000-000000000003'
 
 let db
 beforeAll(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
     alter default privileges in schema public grant all on functions to anon, authenticated, service_role;

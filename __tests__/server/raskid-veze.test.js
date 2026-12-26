@@ -1,12 +1,12 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const dir = 'supabase/migrations/'
 const sql = f => readFileSync(dir + f, 'utf8')
 const id = n => `00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`
 async function baza(last) {
-  const db = new PGlite()
+  const db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
     alter default privileges in schema public grant all on functions to anon, authenticated, service_role;

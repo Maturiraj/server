@@ -1,8 +1,8 @@
 // lib/rate-limit.ts
 // Zajednički rate-limit helper za AI rute (2.4). Izvor istine je Supabase —
 // funkcija public.ai_rate_limit_try nad tablicom ai_rate_limit
-// (supabase/migrations/20260722000000_ai_rate_limit.sql +
-//  supabase/migrations/20260722010000_ai_rate_limit_atomic.sql) — radi kroz više
+// (supabase/migrations/20261121023732_ai_rate_limit.sql +
+//  supabase/migrations/20261121023748_ai_rate_limit_atomic.sql) — radi kroz više
 // instanci/regija procesa, za razliku od stare in-memory Mape po ruti.
 //
 // Provjera MORA biti atomična: raniji SELECT-pa-UPSERT je pucao na burstu

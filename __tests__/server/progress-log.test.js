@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const sql = name => readFileSync(resolve(process.cwd(), 'supabase/migrations', name), 'utf8')
@@ -14,7 +14,7 @@ const as = async (uid, query, params) => {
   try { return (await db.query(query, params)).rows } finally { await db.exec('reset role') }
 }
 beforeEach(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; grant usage on schema auth to anon, authenticated;

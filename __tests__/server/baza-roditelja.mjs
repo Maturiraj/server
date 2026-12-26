@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 
 const dir = resolve(process.cwd(), 'supabase/migrations')
 const id = n => `00000000-0000-4000-8000-00000000000${n}`
@@ -12,7 +12,7 @@ export const [DIJETE, RODITELJ, STRANAC, NA_CEKANJU, BEZ_PLANA] = [1, 2, 3, 4, 5
  * dodaje priprema, onako kako ih koristi aplikacija.
  */
 export async function baza(last) {
-  const db = new PGlite()
+  const db = await novaBaza()
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;

@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
 const dir = 'supabase/migrations/'
@@ -14,7 +14,7 @@ const kao = async (role, uid, q, p) => {
 }
 
 beforeAll(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
     alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
@@ -30,10 +30,12 @@ beforeAll(async () => {
   await db.exec(readFileSync(dir + M, 'utf8')) // bez objekata kojih u repozitoriju nema
   await db.exec(`create table user_subscriptions (id int); create table content_import_jobs (id int);
     create view active_subscriptions as select 1 as id;
-    create function create_user_notification(uuid, text) returns int language sql as 'select 1';
-    create function anonymize_user_analytics(uuid) returns int language sql as 'select 1';
-    create function check_and_increment_ai_usage(uuid, int) returns int language sql as 'select 1';
-    create function start_pro_trial() returns int language sql as 'select 1';
+    do $x$ begin -- dio funkcija mogu već stvoriti starije migracije
+      if to_regproc('public.create_user_notification') is null then create function create_user_notification(uuid, text) returns int language sql as 'select 1'; end if;
+      if to_regproc('public.anonymize_user_analytics') is null then create function anonymize_user_analytics(uuid) returns int language sql as 'select 1'; end if;
+      if to_regproc('public.check_and_increment_ai_usage') is null then create function check_and_increment_ai_usage(uuid, int) returns int language sql as 'select 1'; end if;
+      if to_regproc('public.start_pro_trial') is null then create function start_pro_trial() returns int language sql as 'select 1'; end if;
+    end $x$;
     create function druga(uuid) returns int language sql as 'select 1';`)
   await db.exec(readFileSync(dir + M, 'utf8'))
   await db.exec(readFileSync(dir + M, 'utf8'))

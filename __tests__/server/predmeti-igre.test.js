@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const sql = file => readFileSync('supabase/migrations/' + file, 'utf8')
@@ -8,7 +8,7 @@ const SUBJECTS = ['hrv', 'mat', 'eng', 'pov', 'geo', 'bio', 'kem', 'fiz', 'soc',
 
 let db
 beforeEach(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${ANA}');
     create function auth.uid() returns uuid language sql stable as $f$ select null::uuid $f$;

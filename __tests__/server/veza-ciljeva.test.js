@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { expect, it } from 'vitest'
 
 const A = '00000000-0000-4000-8000-000000000001'
 const B = '00000000-0000-4000-8000-000000000002'
 
 it('veza profila i ciljeva vraća samo ciljeve tog profila, i samo poslužitelju', async () => {
-  const db = new PGlite()
+  const db = await novaBaza()
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
       alter default privileges in schema public grant all on tables to anon, authenticated, service_role;

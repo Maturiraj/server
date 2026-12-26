@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { expect, it } from 'vitest'
 
 const A = '00000000-0000-4000-8000-000000000001'
 const B = '00000000-0000-4000-8000-000000000002'
 
 it('zakup drži jedan niz, nastavak ga produljuje, istek i otpuštanje ga oslobađaju', async () => {
-  const db = new PGlite()
+  const db = await novaBaza()
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role;
       create table ids (id uuid); insert into ids select gen_random_uuid() from generate_series(1, 1500);
