@@ -17,7 +17,7 @@ revoke all on public.game_question_reports from public, anon, authenticated;
 grant select on public.game_question_reports to authenticated; -- RLS: samo vlastite
 grant select, insert on public.game_question_reports to service_role;
 
--- Ne prima ni račun ni adresu, pa prijava ne vodi do osobe.
+-- Ne prima ni račun ni adresu i pamti samo dan, pa prijava ne vodi do osobe.
 create function public.submit_question_report(
   p_subject text, p_source text, p_question text, p_reason text, p_details text
 ) returns text
@@ -31,15 +31,13 @@ begin
 
   -- Redom, da istodobni zahtjevi ne prođu dnevnu granicu.
   perform pg_advisory_xact_lock(hashtext('question_reports'));
-  delete from public.game_question_reports r
-   where r.created_at < now() - interval '1 year'
-      or (r.status in ('resolved', 'dismissed') and r.created_at < now() - interval '180 days');
-  if (select count(*) from public.game_question_reports r where r.created_at > now() - interval '1 day') >= 500 then
+  if (select count(*) from public.game_question_reports r
+       where r.source <> 'igra' and r.created_at >= date_trunc('day', now())) >= 500 then
     return 'limited';
   end if;
 
-  insert into public.game_question_reports (subject, source, question_id, reason, details)
-  values (p_subject, p_source, p_question, p_reason, nullif(btrim(p_details), ''));
+  insert into public.game_question_reports (subject, source, question_id, reason, details, created_at)
+  values (p_subject, p_source, p_question, p_reason, nullif(btrim(p_details), ''), date_trunc('day', now()));
   return 'ok';
 end $$;
 revoke all on function public.submit_question_report(text, text, text, text, text) from public, anon, authenticated;

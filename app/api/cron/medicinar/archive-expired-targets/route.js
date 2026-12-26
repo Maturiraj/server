@@ -13,6 +13,10 @@ export async function GET(request) {
 
   const supabase = createAdminClient()
 
+  // Dnevni termin briše i istekle prijave zadataka i kvarove; neuspjeh ne zaustavlja arhiviranje.
+  const { error: purgeErr } = await supabase.rpc('purge_expired_reports')
+  if (purgeErr) console.error('[archive-expired-targets] brisanje isteklih prijava:', purgeErr.code)
+
   // Find all active targets whose exam date was > 30 days ago
   // JOIN studiji to get ispit_iso
   const { data: expired, error: fetchErr } = await supabase

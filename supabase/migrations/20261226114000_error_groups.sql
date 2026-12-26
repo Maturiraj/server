@@ -8,7 +8,7 @@ create table maturiraj_admin.error_group (
   route       text not null check (route ~ '^/[][a-zA-Z0-9./-]{0,159}$'),
   name        text not null check (name ~ '^[A-Za-z]{1,40}$'),
   message     text not null check (length(message) <= 160 and message !~ '[@?]|https?:|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+'),
-  location    text not null check (location ~ '^([A-Za-z0-9_.~-]{1,80}:[0-9]{1,7}:[0-9]{1,7})?$'),
+  location    text not null check (location ~ '^([][A-Za-z0-9_.~-]{1,75}[.](js|mjs|jsx|ts|tsx):[0-9]{1,7}:[0-9]{1,7})?$'),
   count       integer not null check (count > 0),
   first_seen  timestamptz not null default now(),
   last_seen   timestamptz not null default now()
@@ -24,18 +24,14 @@ create function public.record_error_group(
 language plpgsql security definer set search_path = pg_catalog as $$
 declare
   v_count integer := least(greatest(coalesce(p_count, 1), 1), 1000);
-  -- Mjesto u kodu mijenja se sa svakom objavom, pa razlikuje kvarove samo kad poruke nema.
-  v_key   text := md5(concat_ws('|', p_origin, p_route, p_name, p_message, case when p_message = '' then p_location end));
+  v_key   text := md5(concat_ws('|', p_origin, p_route, p_name, p_message, p_location));
 begin
   update maturiraj_admin.error_group g
-     set count = least(g.count::bigint + v_count, 2147483647)::integer, last_seen = now(), location = p_location
+     set count = least(g.count::bigint + v_count, 2147483647)::integer, last_seen = now()
    where g.fingerprint = v_key;
   if found then return true; end if;
 
-  -- Nova vrsta kvara je rijetka: tada se čisti isteklo i provjerava dnevna granica.
   perform pg_advisory_xact_lock(hashtext('error_group'));
-  delete from maturiraj_admin.error_group g where g.last_seen < now() - interval '30 days';
-  delete from maturiraj_admin.operational_event e where e.occurred_at < now() - interval '91 days';
   if (select count(*) from maturiraj_admin.error_group g
        where g.origin = p_origin and g.first_seen > now() - interval '1 day') >= 100 then
     return false;
@@ -47,6 +43,18 @@ begin
 end $$;
 revoke all on function public.record_error_group(text, text, text, text, text, integer) from public, anon, authenticated;
 grant execute on function public.record_error_group(text, text, text, text, text, integer) to service_role;
+
+-- Rokovi čuvanja; poziva je dnevni posao archive-expired-targets.
+create function public.purge_expired_reports() returns void
+language sql security definer set search_path = pg_catalog as $$
+  delete from public.game_question_reports r
+   where r.created_at < now() - interval '1 year'
+      or (r.status in ('resolved', 'dismissed') and r.created_at < now() - interval '180 days');
+  delete from maturiraj_admin.error_group g where g.last_seen < now() - interval '30 days';
+  delete from maturiraj_admin.operational_event e where e.occurred_at < now() - interval '91 days';
+$$;
+revoke all on function public.purge_expired_reports() from public, anon, authenticated;
+grant execute on function public.purge_expired_reports() to service_role;
 
 create function maturiraj_admin.read_error_groups(period_days integer, page_number integer)
 returns jsonb

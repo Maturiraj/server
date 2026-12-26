@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { checkRateLimitByKey } from '@/lib/rate-limit'
 import { DISCERE_SUBJECTS } from '@/lib/discere/subject-registry'
-import { readSmallJson, sameOrigin, visitorKey } from '@/app/utils/publicRequest'
+import { hourlyLimited, readSmallJson, sameOrigin, visitorKey } from '@/app/utils/publicRequest'
 
 const SUBJECTS = new Set(DISCERE_SUBJECTS.map(({ id }) => id))
 const SOURCES = ['ispit', 'skripta']
@@ -11,20 +10,26 @@ const REASONS = {
   netocno: 'incorrect', nejasno: 'ambiguous', zastarjelo: 'outdated',
   pravopis: 'typo', prikaz: 'media', drugo: 'other',
 }
-const HOUR = 3600_000
-const SLOTS = 20 // prijava na sat; cijeli razred može dijeliti jednu mrežu
-const PROBES = 4
 
 const json = (body, status, headers) =>
   NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } })
 const fail = (status, code, error, headers) => json({ error, code }, status, headers)
 
-/** Učenik u poruku zna upisati kontakt; on se ne sprema. */
+const SEP = '[\\s()./-]{0,3}'
+// Hrvatski broj: mobilni 9x i 6–7 znamenki, ostali 7–8 znamenki, uz pozivni broj ili nulu.
+const PHONE = new RegExp(`(?<![\\d.,])(?:(?:\\+|00)?385${SEP}0?|\\(?0)${SEP}(?:9(?:${SEP}\\d){7,8}|[1-7](?:${SEP}\\d){6,7})(?!\\d)`, 'g')
+const FOREIGN = /(?<!\w)(?:\+|00[1-9])\d(?:[\s()./-]{0,3}\d){7,12}/g
+const notPhone = (match) => /^[01]+$/.test(match) || /^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(match)
+
+/** Učenik u poruku zna upisati kontakt. Uklanjaju se česti oblici; obrazac mora tražiti da ih ne upisuje. */
 function withoutContacts(text) {
   return text
-    .replace(/\S+@\S+/g, '[uklonjeno]')
     .replace(/(?:https?:\/\/|www\.)\S+/gi, '[uklonjeno]')
-    .replace(/(?:\+|00)\d(?:[\s/-]?\d){7,13}|\b0\d(?:[\s/-]?\d){6,9}\b/g, '[uklonjeno]')
+    .replace(/[^\s@]+\s?(?:@|\(at\)|\[at\])\s?[^\s@]+\.[a-z]{2,}/gi, '[uklonjeno]')
+    .replace(/(?:instagram|facebook|tiktok|snapchat|discord|t|wa|fb)\.(?:com|me|gg)\/\S+/gi, '[uklonjeno]')
+    .replace(/(?<!\w)@[\w.]{2,}/g, '[uklonjeno]')
+    .replace(PHONE, (match) => (notPhone(match) ? match : '[uklonjeno]'))
+    .replace(FOREIGN, '[uklonjeno]')
 }
 
 async function limitKey(request) {
@@ -33,16 +38,6 @@ async function limitKey(request) {
     if (data?.user) return `racun:${data.user.id}`
   } catch { /* bez prijave vrijedi mrežna adresa */ }
   return visitorKey(request)
-}
-
-/** Do 20 prolaza na sat. Isprobava najviše četiri slučajna mjesta, pa ni odbijen zahtjev ne opterećuje bazu. */
-async function limited(key) {
-  const first = Math.floor(Math.random() * SLOTS)
-  for (let i = 0; i < PROBES; i++) {
-    const slot = (first + i * (SLOTS / PROBES)) % SLOTS
-    if (!(await checkRateLimitByKey(key, `prijava-zadatka:${slot}`, HOUR)).limited) return false
-  }
-  return true
 }
 
 // POST /api/quick-message/zadatak { predmet, izvor, zadatak, vrsta, poruka? }
@@ -61,8 +56,8 @@ export async function POST(request) {
   }
   if (poruka.length > 300) return fail(400, 'MESSAGE_TOO_LONG', 'Poruka može imati najviše 300 znakova.')
 
-  if (await limited(await limitKey(request))) {
-    return fail(429, 'TOO_MANY', 'Previše prijava. Pokušaj kasnije.', { 'Retry-After': '3600' })
+  if (await hourlyLimited(await limitKey(request), 'prijava-zadatka')) {
+    return fail(429, 'TOO_MANY', 'Previše prijava. Pokušaj kasnije.', { 'Retry-After': '600' })
   }
   try {
     const { data, error } = await createAdminClient().rpc('submit_question_report', {
@@ -70,7 +65,7 @@ export async function POST(request) {
       p_details: withoutContacts(poruka).slice(0, 300),
     })
     if (error) throw error
-    if (data === 'limited') return fail(429, 'TOO_MANY', 'Previše prijava. Pokušaj kasnije.', { 'Retry-After': '3600' })
+    if (data === 'limited') return fail(429, 'TOO_MANY', 'Previše prijava. Pokušaj kasnije.', { 'Retry-After': '600' })
   } catch (error) {
     console.error('[prijava-zadatka]', error?.code ?? error?.name)
     return fail(503, 'UNAVAILABLE', 'Prijava nije spremljena. Pokušaj ponovno.')

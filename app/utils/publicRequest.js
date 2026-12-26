@@ -1,4 +1,5 @@
 // Zajedničke provjere za rute koje rade i bez prijave.
+import { checkRateLimitByKey } from '@/lib/rate-limit'
 
 export function sameOrigin(request) {
   const site = request.headers.get('sec-fetch-site')
@@ -21,4 +22,20 @@ export async function readSmallJson(request, max) {
   } catch {
     return null
   }
+}
+
+const HOUR = 3600_000
+const SLOTS = 20 // zahtjeva na sat; cijeli razred može dijeliti jednu mrežu
+const PROBES = 4
+
+/** Do 20 prolaza na sat. Isprobava četiri slučajna mjesta, pa ni odbijen zahtjev ne opterećuje bazu. */
+export async function hourlyLimited(key, name) {
+  const tried = new Set()
+  while (tried.size < PROBES) {
+    const slot = Math.floor(Math.random() * SLOTS)
+    if (tried.has(slot)) continue
+    tried.add(slot)
+    if (!(await checkRateLimitByKey(key, `${name}:${slot}`, HOUR)).limited) return false
+  }
+  return true
 }
