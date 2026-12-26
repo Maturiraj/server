@@ -2,6 +2,13 @@
 -- Čita i piše samo poslužitelj. Učenikov tekst se ne sprema: question je opće pitanje iz pripreme.
 begin;
 
+-- Nizovi od tri uzastopne riječi: čuvaju red i blizinu, pa opće riječi same ne daju podudaranje.
+create function public.kb_shingles(p_key text) returns text[]
+language sql immutable parallel safe set search_path = pg_catalog as $$
+  select coalesce(array_agg(distinct x.w[i] || ' ' || x.w[i + 1] || ' ' || x.w[i + 2]), '{}')
+  from (select string_to_array(p_key, ' ') as w) x, generate_series(1, cardinality(x.w) - 2) i
+$$;
+
 create table public.kb_sources (
   id           text primary key check (id ~ '^[A-Za-z0-9_.,:-]{3,120}$'),
   kind         text not null check (kind in ('skripta', 'zadatak')),
@@ -13,7 +20,7 @@ create table public.kb_sources (
   question_id  text,
   -- Tekst zadatka sveden na korijene riječi; po njemu se prepoznaje zadatak zalijepljen u razgovor.
   question_key text,
-  question_words text[] generated always as (string_to_array(question_key, ' ')) stored,
+  question_shingles text[] generated always as (public.kb_shingles(question_key)) stored,
   content_hash text not null check (content_hash ~ '^[0-9a-f]{64}$'),
   active       boolean not null default true,
   updated_at   timestamptz not null default now(),
@@ -22,6 +29,7 @@ create table public.kb_sources (
   check (kind = 'skripta' or (exam_key is not null and question_id is not null and question_key is not null))
 );
 create index kb_sources_search_idx on public.kb_sources using gin (search) where active;
+create index kb_sources_shingles_idx on public.kb_sources using gin (question_shingles) where kind = 'zadatak' and active;
 create index kb_sources_task_idx on public.kb_sources (subject, exam_key) where kind = 'zadatak';
 
 create table public.kb_answers (
@@ -30,7 +38,7 @@ create table public.kb_answers (
   -- Objašnjenje zadatka ima task_id, a opće pitanje question i question_key (strogi zapis pitanja).
   task_id      text references public.kb_sources(id),
   question     text check (length(question) between 3 and 300),
-  question_key text check (length(question_key) between 3 and 300),
+  question_key text check (length(question_key) between 1 and 300),
   answer       text not null check (length(answer) between 1 and 6000),
   state        text not null check (state in ('odbijeno', 'objavljeno', 'povuceno', 'zastarjelo')),
   writer       text not null,
@@ -109,18 +117,20 @@ begin
   end if;
 end $$;
 
--- Je li u tekstu zadatak koji učenik još nije predao: doslovno, po granicama riječi, ili s
--- barem 85 % njegovih riječi. Zadatak prepričan drugim riječima ovako se ne prepoznaje.
-create function public.kb_mentions_locked_task(p_user uuid, p_message_key text) returns boolean
+-- Je li u nekom od tekstova zadatak koji učenik još nije predao. Dovoljna je polovica nizova
+-- zadatka, pa umetnuta ili zamijenjena riječ ne pomažu. Kratak zadatak mora biti doslovan i
+-- imati broj; "Koja je tvrdnja točna?" samo po sebi nije zadatak. Prepričan se ne prepoznaje.
+create function public.kb_mentions_locked_task(p_user uuid, p_message_keys text[]) returns boolean
 language sql stable security definer set search_path = pg_catalog as $$
-  with told as materialized (select distinct w from unnest(string_to_array(p_message_key, ' ')) w)
+  with told as materialized (
+    select coalesce(array_agg(distinct s), '{}') as shingles
+    from unnest(p_message_keys) k, unnest(public.kb_shingles(k)) s)
   select exists (select 1 from public.kb_sources k
-    where k.kind = 'zadatak' and k.active and k.question_words && (select array_agg(t.w) from told t)
-      and (strpos(' ' || p_message_key || ' ', ' ' || k.question_key || ' ') > 0
-        or (cardinality(k.question_words) >= 6
-          and (select count(*) from unnest(k.question_words) w where w in (select t.w from told t)) >= 0.85 * cardinality(k.question_words)
-          -- Drugi broj znači drugi zadatak.
-          and not exists (select 1 from unnest(k.question_words) w where w ~ '^[0-9]' and w not in (select t.w from told t))))
+    where k.kind = 'zadatak' and k.active and k.question_shingles && (select t.shingles from told t)
+      and case when cardinality(k.question_shingles) >= 4
+        then 2 * (select count(*) from unnest(k.question_shingles) s where s = any ((select t.shingles from told t)::text[]))
+             >= cardinality(k.question_shingles)
+        else k.question_key ~ '[0-9]' and k.question_shingles <@ (select t.shingles from told t) end
       and not public.kb_task_unlocked(p_user, k.subject, k.exam_key, k.question_id))
 $$;
 
@@ -200,12 +210,12 @@ begin
 end $$;
 
 revoke all on function public.kb_expire_answers(), public.kb_task_unlocked(uuid, text, text, text),
-  public.kb_get_task(uuid, text), public.kb_mentions_locked_task(uuid, text), public.kb_get_answer(text, text),
+  public.kb_get_task(uuid, text), public.kb_mentions_locked_task(uuid, text[]), public.kb_get_answer(text, text),
   public.kb_search(uuid, text, text, integer),
   public.kb_save_answer(text, text, text, text, text, text, text, boolean, text, jsonb),
-  public.kb_report_answer(uuid, uuid), public.kb_withdraw_answer(uuid)
+  public.kb_report_answer(uuid, uuid), public.kb_withdraw_answer(uuid), public.kb_shingles(text)
   from public, anon, authenticated, service_role;
-grant execute on function public.kb_get_task(uuid, text), public.kb_mentions_locked_task(uuid, text),
+grant execute on function public.kb_get_task(uuid, text), public.kb_mentions_locked_task(uuid, text[]), public.kb_shingles(text),
   public.kb_get_answer(text, text), public.kb_search(uuid, text, text, integer),
   public.kb_save_answer(text, text, text, text, text, text, text, boolean, text, jsonb),
   public.kb_report_answer(uuid, uuid), public.kb_withdraw_answer(uuid) to service_role;

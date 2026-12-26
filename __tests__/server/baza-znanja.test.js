@@ -77,7 +77,7 @@ it('zadatak je zaključan do predaje koju je potvrdio poslužitelj', async () =>
   await task()
   expect(await save(taskAnswer)).toBe('objavljeno')
   const locked = { status: 'zakljucan', title: null, url: null, body: null, answer_id: null, answer: null }
-  const mentions = async (text) => (await srv('select kb_mentions_locked_task($1, $2) as x', [ANA, text]))[0].x
+  const mentions = async (...texts) => (await srv('select kb_mentions_locked_task($1, $2::text[]) as x', [ANA, texts]))[0].x
 
   expect(await getTask()).toEqual(locked)
   await attempt({ verified: false })
@@ -91,13 +91,19 @@ it('zadatak je zaključan do predaje koju je potvrdio poslužitelj', async () =>
   expect(await mentions('koliko iznos zbroj ovih prvih deset clanov aritmetick niz')).toBe(true)
   expect(await mentions('koliko iznos zbroj prvih deset clanov nek niz')).toBe(true)
   expect(await mentions('kako racun zbroj clanov aritmetick niz')).toBe(false)
-  await source({ id: 'mat:2025_ljeto_A:9', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '9', question_key: 'rijes 2 x + 3 = 7' })
-  expect(await mentions('rijes 2 x + 3 = 7')).toBe(true)
-  expect(await mentions('rijes 2 x + 3 = 75')).toBe(false)
+  await source({ id: 'mat:2025_ljeto_A:9', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '9', question_key: 'rijes 2 x 3 7' })
+  expect(await mentions('molim rijes 2 x 3 7')).toBe(true)
+  expect(await mentions('rijes 2 x 3 75')).toBe(false)
+  // Iste riječi razasute po razgovoru i opća kratka pitanja ne zaključavaju.
+  expect(await mentions('zbroj je lagan', 'koliko iznos porez', 'prvih deset dana', 'clanov obitelj', 'aritmetick sredin', 'niz')).toBe(false)
+  await source({ id: 'mat:2025_ljeto_A:10', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '10', question_key: 'koja je tvrdnj tocn' })
+  expect(await mentions('koja je tvrdnj tocn')).toBe(false)
+  // Zadatak podijeljen na dvije poruke.
+  expect(await mentions('koliko iznos zbroj prvih deset', 'deset clanov aritmetick niz')).toBe(true)
 
   await attempt()
   expect(await getTask()).toMatchObject({ status: 'otkljucan', answer: 'Objašnjenje.' })
-  expect((await search()).sort()).toEqual(['mat:2025_ljeto_A:7', 'mat:2025_ljeto_A:9'])
+  expect((await search()).sort()).toEqual(['mat:2025_ljeto_A:10', 'mat:2025_ljeto_A:7', 'mat:2025_ljeto_A:9'])
   expect(await mentions(`pomozi ${KLJUC} hvala`)).toBe(false)
 })
 
