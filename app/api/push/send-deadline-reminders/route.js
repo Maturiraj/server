@@ -1,6 +1,16 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import webpush from 'web-push'
+import { continueCron } from '@/app/utils/cronNastavak'
+
+// Obavijesti idu u serijama po id-u pretplate. Kad ponestane vremena, ostatak
+// preuzima novi poziv; već poslane preskače last_sent_at.
+export const maxDuration = 60
+const PAGE = 200
+const PARALLEL = 20
+const START_LIMIT_MS = 40_000 // nova skupina ne kreće nakon toga
+const SEND_TIMEOUT_MS = 5_000
+const PATH = '/api/push/send-deadline-reminders'
 
 let cachedSupabase = null
 
@@ -69,22 +79,21 @@ export async function GET(request) {
   const daysAhead = [7, 1]  // Pošalji 7 i 1 dan prije
   const tolerance = 12 * 3600 * 1000  // 12h tolerancija da se poklopi s cron intervalom
 
-  // 1. Fetch active subscriptions s njihovim studij_ids
-  const { data: subs } = await supabase
-    .from('push_subscriptions')
-    .select('*')
-    .eq('active', true)
+  const started = Date.now()
+  const cursor = new URL(request.url).searchParams.get('nastavak')
 
-  if (!subs?.length) return NextResponse.json({ sent: 0, reason: 'No subs' })
-
-  // 2. Fetch relevant studiji (sve koje imaju prijava_do_iso ili ispit_iso u skorije dane)
-  const { data: studiji } = await supabase
+  // Studiji s rokovima
+  const { data: studiji, error: studijiError } = await supabase
     .from('studiji_view')
     .select('id, naziv, fak_short, sym, color, prijava_do_iso, ispit_iso, prijava_do, ispit')
+  if (studijiError) {
+    console.error('[send-deadline-reminders] studiji:', studijiError.message)
+    return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
+  }
 
   const results = { sent: 0, failed: 0, skipped: 0, errors: [] }
 
-  for (const sub of subs) {
+  async function notify(sub) {
     for (const studijId of sub.studij_ids || []) {
       const studij = studiji.find(s => s.id === studijId)
       if (!studij) continue
@@ -140,7 +149,8 @@ export async function GET(request) {
               endpoint: sub.endpoint,
               keys: { p256dh: sub.p256dh, auth: sub.auth_key },
             },
-            JSON.stringify(payload)
+            JSON.stringify(payload),
+            { timeout: SEND_TIMEOUT_MS }
           )
 
           await supabase
@@ -165,5 +175,24 @@ export async function GET(request) {
     }
   }
 
-  return NextResponse.json(results)
+  let last = cursor
+  while (true) {
+    const query = supabase.from('push_subscriptions').select('*').eq('active', true)
+    const { data: subs, error } = await (last ? query.gt('id', last) : query).order('id').limit(PAGE)
+    if (error) {
+      console.error('[send-deadline-reminders] pretplate:', error.message)
+      return NextResponse.json({ ...results, error: 'Interna greška.' }, { status: 500 })
+    }
+
+    for (let n = 0; n < subs.length; n += PARALLEL) {
+      if (last !== cursor && Date.now() - started > START_LIMIT_MS) {
+        await continueCron(PATH, last)
+        return NextResponse.json({ ...results, continued: true })
+      }
+      const group = subs.slice(n, n + PARALLEL)
+      await Promise.all(group.map(notify))
+      last = group[group.length - 1].id
+    }
+    if (subs.length < PAGE) return NextResponse.json(results)
+  }
 }
