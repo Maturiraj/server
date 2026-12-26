@@ -234,11 +234,48 @@ describe('slanje', () => {
     resend = () => new Response('{}')
     expect(await run()).toMatchObject({ poslano: 3, ceka: 0 })
   })
+  const later = () => db.exec(`update rank_list_sends set leased_until = now()`)
+  // Resend koji pamti ključeve: isti zahtjev ne šalje ponovno, a drugi sadržaj odbija.
+  const resendWithKeys = fail => {
+    const seen = new Map()
+    const delivered = []
+    vi.stubGlobal('fetch', vi.fn(async (_, { headers, body }) => {
+      const key = headers['Idempotency-Key'], status = fail()
+      if (status && status !== 'izgubljen') return new Response('{}', { status })
+      if (seen.has(key) && seen.get(key) !== body) return Response.json({ name: 'invalid_idempotent_request' }, { status: 409 })
+      if (!seen.has(key)) { seen.set(key, body); delivered.push(...JSON.parse(body).map(m => m.to)) }
+      if (status) throw new DOMException('x', 'TimeoutError')
+      return new Response('{}')
+    }))
+    return delivered
+  }
+
+  it('odjava iz skupine s nepotvrđenim ishodom ne zaustavlja ostale', async () => {
+    await subscribed(250)
+    let n = 0
+    const delivered = resendWithKeys(() => (++n <= 2 ? 'izgubljen' : null))
+    expect(await run()).toMatchObject({ poslano: 150, nepoznato: 100, nedovrseno: 100, ceka: 0 })
+    await db.query('delete from rank_list_subscriptions where email = $1', [delivered[0]])
+    await later()
+    expect(await run()).toMatchObject({ status: 200, poslano: 99, nedovrseno: 0 })
+    expect(delivered).toHaveLength(250)
+    expect(new Set(delivered).size).toBe(250)
+  })
+  it.each([429, 401])('odbijenica (%i) nakon izgubljenog odgovora ne šalje dvaput', async status => {
+    await subscribed(3)
+    const replies = ['izgubljen', status, status]
+    const delivered = resendWithKeys(() => replies.shift())
+    expect(await run()).toMatchObject({ nepoznato: 3, ceka: 0, nedovrseno: 3 })
+    await later()
+    expect(await run()).toMatchObject({ poslano: 3, nedovrseno: 0 })
+    expect(delivered).toHaveLength(3)
+  })
   it.each([500, 409])('nepotvrđen ishod (%i) ponavlja istu skupinu s istom oznakom', async status => {
     await subscribed(3)
     resend = () => new Response('{}', { status })
     expect(await run()).toMatchObject({ status: 502, nepoznato: 3, ceka: 0, nedovrseno: 3 })
     await subscribed2()
+    await later()
     resend = () => new Response('{}')
     expect(await run()).toMatchObject({ status: 200, poslano: 4, ceka: 0, nedovrseno: 0 })
     const sent = fetch.mock.calls.map(([, init]) => [init.headers['Idempotency-Key'], init.body])

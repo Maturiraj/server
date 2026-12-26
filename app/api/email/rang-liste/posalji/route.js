@@ -37,18 +37,23 @@ export async function POST(request) {
     if (!eventOpen(event)) return NextResponse.json({ error: `Događaj se šalje od ${event.od} do ${event.do}.` }, { status: 409 })
 
     const started = Date.now()
+    let unclear = 0
     while (Date.now() - started < START_LIMIT_MS) {
       const { data: batch, error } = await db.rpc('claim_rank_list_batch', { p_event: id, p_topic: event.tema, p_limit: 100 })
       if (error) throw new Error(error.message)
       if (!batch.length) break
       const key = `${id}-${batch[0].batch}`
       const mails = batch.map(b => eventEmail(event, b))
-      let outcome = await sendEmail(mails, key)
-      if (outcome === 'unknown') outcome = await sendEmail(mails, key)
-      const { error: settleError } = await db.rpc('settle_rank_list_batch', { p_batch: batch[0].batch, p_outcome: outcome })
-      if (settleError) throw new Error(settleError.message)
+      const settle = async outcome => {
+        const { data, error: settleError } = await db.rpc('settle_rank_list_batch', { p_batch: batch[0].batch, p_outcome: outcome })
+        if (settleError) throw new Error(settleError.message)
+        return data
+      }
+      let outcome = await settle(await sendEmail(mails, key))
+      if (outcome === 'unknown') outcome = await settle(await sendEmail(mails, key))
       results[{ sent: 'poslano', rejected: 'odbijeno', unknown: 'nepoznato' }[outcome]] += batch.length
-      if (outcome !== 'sent') break // isti bi se kvar ponovio
+      // Jedna nejasna skupina ne smije zaustaviti ostale, a trajan kvar smije.
+      if (outcome === 'rejected' || (outcome === 'unknown' && ++unclear >= 3)) break
     }
     return NextResponse.json({ ...results, ...await waiting() }, { status: results.odbijeno || results.nepoznato ? 502 : 200 })
   } catch (error) {

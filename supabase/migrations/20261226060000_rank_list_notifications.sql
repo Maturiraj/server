@@ -29,6 +29,7 @@ create table public.rank_list_sends (
   started_at      timestamptz not null default now(),
   leased_until    timestamptz not null default now() + interval '10 minutes',
   sent_at         timestamptz, -- null = ishod još nije potvrđen
+  uncertain       boolean not null default false, -- neki pokušaj je možda uspio
   primary key (subscription_id, event)
 );
 create index idx_rank_list_sends_open on public.rank_list_sends (event, batch) where sent_at is null;
@@ -133,7 +134,8 @@ begin
    order by x.started_at limit 1;
 
   if v_batch is not null then
-    update public.rank_list_sends x set leased_until = now() + interval '10 minutes' where x.batch = v_batch;
+    -- Prethodni poziv je prekinut ili nije dobio odgovor.
+    update public.rank_list_sends x set uncertain = true, leased_until = now() + interval '10 minutes' where x.batch = v_batch;
   else
     v_batch := gen_random_uuid();
     insert into public.rank_list_sends (subscription_id, event, batch)
@@ -148,15 +150,25 @@ begin
     where x.batch = v_batch order by s.id;
 end $$;
 
--- sent: gotovo; rejected: nije poslano, vrati u red; unknown: smije se odmah ponoviti.
-create function public.settle_rank_list_batch(p_batch uuid, p_outcome text) returns void
+-- Vraća konačan ishod. Odbijena skupina smije natrag u red samo ako nijedan raniji
+-- pokušaj nije ostao nepoznat; inače je možda već poslana i čeka isti ključ.
+create function public.settle_rank_list_batch(p_batch uuid, p_outcome text) returns text
 language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  if p_outcome = 'sent' then update public.rank_list_sends x set sent_at = now() where x.batch = p_batch;
-  elsif p_outcome = 'rejected' then delete from public.rank_list_sends x where x.batch = p_batch and x.sent_at is null;
-  elsif p_outcome = 'unknown' then update public.rank_list_sends x set leased_until = now() where x.batch = p_batch;
-  else raise exception 'RANK_LIST_OUTCOME_INVALID';
+  if p_outcome is null or p_outcome not in ('sent', 'rejected', 'unknown') then
+    raise exception 'RANK_LIST_OUTCOME_INVALID';
   end if;
+  if p_outcome = 'sent' then
+    update public.rank_list_sends x set sent_at = now() where x.batch = p_batch;
+    return 'sent';
+  end if;
+  if p_outcome = 'rejected' then
+    delete from public.rank_list_sends x where x.batch = p_batch and x.sent_at is null and not x.uncertain;
+    if found then return 'rejected'; end if;
+  end if;
+  -- Kratak zakup pušta ostale skupine naprijed prije novog pokušaja.
+  update public.rank_list_sends x set uncertain = true, leased_until = now() + interval '1 minute' where x.batch = p_batch;
+  return 'unknown';
 end $$;
 
 -- Prijava nije vezana uz račun, ali brisanje računa briše i nju.
