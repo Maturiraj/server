@@ -12,6 +12,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import * as Sentry from 'npm:@sentry/deno'
+import { diffThreshold } from './diff.ts'
 
 // Initialise Sentry — set SENTRY_DSN in Supabase secrets:
 //   supabase secrets set SENTRY_DSN=https://xxx@oXXX.ingest.sentry.io/YYY
@@ -146,14 +147,7 @@ async function computeDiff(
     .eq('godina', row.godina)
     .maybeSingle()
 
-  if (!existing) return { status: 'new' }
-
-  const delta: Record<string, { old: unknown; new: unknown }> = {}
-  if (existing.prag !== row.prag) delta.prag = { old: existing.prag, new: row.prag }
-  if (existing.prijavljenih !== row.prijavljenih) delta.prijavljenih = { old: existing.prijavljenih, new: row.prijavljenih }
-  if (existing.upisanih !== row.upisanih) delta.upisanih = { old: existing.upisanih, new: row.upisanih }
-
-  return Object.keys(delta).length > 0 ? { status: 'changed', delta } : { status: 'unchanged' }
+  return diffThreshold(existing, row)
 }
 
 // ─── Handler ──────────────────────────────────────────────────────────────────

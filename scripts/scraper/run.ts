@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto'
 import { azvoSource } from './sources/azvo'
 import { mefSource } from './sources/mef'
 import { matchScrapedRow, loadStudijiForMatching } from './match'
+import { diffThreshold } from '../../supabase/functions/scrape-azvo/diff'
 import type { ScraperSource, ScrapedRow } from './sources/types'
 import type { ScraperDatabase } from './db-types'
 
@@ -62,16 +63,7 @@ async function computeDiff(
     .eq('godina', row.godina)
     .maybeSingle()
 
-  if (!existing) return { status: 'new' }
-
-  const delta: Record<string, { old: unknown; new: unknown }> = {}
-  if (existing.prag !== row.prag) delta.prag = { old: existing.prag, new: row.prag }
-  if (existing.prijavljenih !== row.prijavljenih) delta.prijavljenih = { old: existing.prijavljenih, new: row.prijavljenih }
-  if (existing.upisanih !== row.upisanih) delta.upisanih = { old: existing.upisanih, new: row.upisanih }
-
-  return Object.keys(delta).length > 0
-    ? { status: 'changed', delta }
-    : { status: 'unchanged' }
+  return diffThreshold(existing, row)
 }
 
 export async function runScraper(sourceKey: string, triggeredBy = 'cron') {

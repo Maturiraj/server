@@ -1,0 +1,90 @@
+import { readFileSync, readdirSync } from 'node:fs'
+import { PGlite } from '@electric-sql/pglite'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { diffThreshold } from '@/supabase/functions/scrape-azvo/diff'
+
+const dir = 'supabase/migrations/'
+const ADMIN = '00000000-0000-4000-8000-000000000001'
+const ANA = '00000000-0000-4000-8000-000000000002'
+const RANIJE = '00000000-0000-4000-8000-000000000003'
+
+let db
+beforeAll(async () => {
+  db = new PGlite()
+  await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+    alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+    create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;
+    create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz, raw_user_meta_data jsonb default '{}', raw_app_meta_data jsonb default '{}');
+    create function auth.uid() returns uuid language sql stable as $f$ select nullif(current_setting('test.uid', true), '')::uuid $f$;
+    create function auth.role() returns text language sql stable as $f$ select current_user::text $f$;
+    create function auth.jwt() returns jsonb language sql stable as $f$ select '{}'::jsonb $f$;`)
+  for (const f of readdirSync(dir).filter(f => f.endsWith('.sql') && f <= '20261226170000_threshold_import.sql').sort()) await db.exec(readFileSync(dir + f, 'utf8'))
+  await db.exec(`insert into auth.users (id) values ('${ADMIN}'), ('${ANA}'), ('${RANIJE}');
+    insert into profiles (id) values ('${ADMIN}'), ('${ANA}') on conflict do nothing; update profiles set role = 'admin' where id = '${ADMIN}';`)
+}, 60_000)
+afterAll(() => db?.close())
+beforeEach(async () => {
+  await db.exec(`begin; delete from pragovi;
+    insert into pragovi (studij_id, godina, prag, prijavljenih, upisanih, source, source_url, verified, last_verified_at, last_verified_by)
+    values ('mef_zg__medicina', 2025, 654, 900, 300, 'AZVO', 'https://azvo.hr', true, '2026-01-01', '${RANIJE}')`)
+})
+afterEach(() => db.exec('rollback'))
+
+const as = async (uid, q, p, role = 'authenticated') => {
+  await db.exec(`savepoint s; set local test.uid = '${uid}'; set local role ${role}`)
+  try { const { rows } = await db.query(q, p); await db.exec('reset role'); return rows } catch (e) { await db.exec('rollback to s'); throw e }
+}
+const uvezi = async (values, godina = 2025, status = 'changed') => {
+  const r = { prag: null, prijavljenih: null, upisanih: null, ...values }
+  const { rows: [{ id }] } = await db.query(`insert into pragovi_staging (run_id, studij_id, studij_naziv, godina, prag, prijavljenih, upisanih, source, source_url, diff_status)
+    values (gen_random_uuid(), 'mef_zg__medicina', 'Medicina', $1, $2, $3, $4, 'uvoz', 'https://uvoz.hr', $5) returning id`, [godina, r.prag, r.prijavljenih, r.upisanih, status])
+  return as(ADMIN, 'select apply_staging_batch(array[$1::bigint]) r', [id]).then(x => x[0].r)
+}
+const stanje = async (godina = 2025) => (await db.query(`select prag, prijavljenih p, upisanih u, source s, source_url url, verified v, last_verified_at::date::text d, last_verified_by b from pragovi where godina = $1`, [godina])).rows[0]
+const PRIJE = { prag: 654, p: 900, u: 300, s: 'AZVO', url: 'https://azvo.hr', v: true, d: '2026-01-01', b: RANIJE }
+
+describe('uvoz pragova', () => {
+  it('red bez praga ne briše potvrđen prag, a ostale brojeve osvježava', async () => {
+    expect(await uvezi({ prijavljenih: 950 })).toMatchObject({ applied: 1, failed: 0 })
+    expect(await stanje()).toEqual({ ...PRIJE, p: 950 })
+    await uvezi({})
+    expect(await stanje()).toEqual({ ...PRIJE, p: 950 })
+  })
+  it('novi prag mijenja vrijednost, izvor i potvrdu, a prazne brojeve ostavlja', async () => {
+    await uvezi({ prag: 660 })
+    expect(await stanje()).toEqual({ prag: 660, p: 900, u: 300, s: 'uvoz', url: 'https://uvoz.hr', v: true, d: new Date().toISOString().slice(0, 10), b: ADMIN })
+    await uvezi({ prag: 0 })
+    expect((await stanje()).prag).toBe(0)
+  })
+  it('nova godina bez praga nije potvrđena', async () => {
+    await uvezi({ upisanih: 10 }, 2026, 'new')
+    expect(await stanje(2026)).toMatchObject({ prag: null, u: 10, v: false, d: null, b: null })
+  })
+  it('prag briše samo administrator izričitom radnjom, uz trag', async () => {
+    const obrisi = (uid, role) => as(uid, `select clear_prag('mef_zg__medicina', 2025) r`, [], role)
+    await expect(obrisi(ANA)).rejects.toThrow('Unauthorized')
+    await expect(obrisi(ADMIN, 'anon')).rejects.toThrow(/permission denied/)
+    expect(await stanje()).toEqual(PRIJE)
+    expect(await obrisi(ADMIN)).toEqual([{ r: true }])
+    expect(await stanje()).toMatchObject({ prag: null, p: 900, u: 300, s: null, url: null, v: false, b: ADMIN })
+    expect((await db.query(`select old_values->>'prag' o, new_values->>'prag' n, changed_by c from pragovi_audit order by id desc limit 1`)).rows).toEqual([{ o: '654', n: null, c: ADMIN }])
+    expect(await obrisi(ADMIN)).toEqual([{ r: false }])
+  })
+  it('uvoz i dalje traži administratora', async () => {
+    await expect(as(ANA, 'select apply_staging_row(1)')).rejects.toThrow('Unauthorized')
+  })
+})
+
+describe('usporedba pri uvozu', () => {
+  const postojeci = { prag: 654, prijavljenih: 900, upisanih: null }
+  it('praznina nije promjena', () => {
+    expect(diffThreshold(postojeci, { prag: null, prijavljenih: undefined })).toEqual({ status: 'unchanged' })
+    expect(diffThreshold(postojeci, { prag: 654, upisanih: null })).toEqual({ status: 'unchanged' })
+  })
+  it('stvarna promjena sadrži samo promijenjene vrijednosti', () => {
+    expect(diffThreshold(postojeci, { prag: 660, prijavljenih: null, upisanih: 300 })).toEqual({
+      status: 'changed', delta: { prag: { old: 654, new: 660 }, upisanih: { old: null, new: 300 } } })
+    expect(diffThreshold(null, { prag: null })).toEqual({ status: 'new' })
+  })
+})
