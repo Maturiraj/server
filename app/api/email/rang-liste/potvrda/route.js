@@ -9,7 +9,7 @@ export async function GET(request) {
   const token = new URL(request.url).searchParams.get('token')
   if (!isToken(token)) return invalid()
   return page('Potvrdi obavijesti', `<p>Poslat ćemo ti samo obavijesti za teme iz poruke. Odjaviti se možeš jednim klikom.</p>
-<form method="post"><input type="hidden" name="token" value="${token}"><button style="padding:12px 20px;border:0;border-radius:10px;background:#4b7bff;color:#fff;font-size:16px">Potvrđujem</button></form>`)
+<form method="post"><input type="hidden" name="token" value="${token}"><button style="padding:12px 20px;border:0;border-radius:10px;background:#4b7bff;color:#fff;font-size:16px">Imam 16 ili više godina i potvrđujem</button></form>`)
 }
 
 export async function POST(request) {

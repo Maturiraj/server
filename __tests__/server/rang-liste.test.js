@@ -56,7 +56,7 @@ const post = async (body, headers = {}) => {
   for (const task of mocks.tasks.splice(0)) await task()
   return { status: res.status, ...reply }
 }
-const V = { teme: ['rang-liste'], privola: true, verzija: 'obavijesti-2026-12' }
+const V = { teme: ['rang-liste'], dob16: true, privola: true, verzija: 'obavijesti-2026-12' }
 const ana = { email: ' Ana@Test.hr ', ...V }
 const RANG = 'rang-liste-konacne-ljeto-2027'
 const link = (mail, path) => mail.text.match(new RegExp(`https://test\\.hr/api/email/rang-liste/${path}\\?token=\\S+`))[0]
@@ -85,6 +85,9 @@ describe('prijava', () => {
     [{ ...V, email: 'a@x.hr', privola: undefined }, {}, 400, 'CONSENT_REQUIRED'],
     [{ ...V, email: 'a@x.hr', privola: 'da' }, {}, 400, 'CONSENT_REQUIRED'],
     [{ ...V, email: 'a@x.hr', verzija: 'x' }, {}, 400, 'CONSENT_REQUIRED'],
+    [{ ...V, email: 'a@x.hr', dob16: undefined }, {}, 400, 'AGE_REQUIRED'],
+    [{ ...V, email: 'a@x.hr', dob16: false }, {}, 400, 'AGE_REQUIRED'],
+    [{ ...V, email: 'a@x.hr', dob16: '17' }, {}, 400, 'AGE_REQUIRED'],
     [{ ...V, email: 'a@x.hr', teme: [] }, {}, 400, 'TOPIC_INVALID'],
     [{ ...V, email: 'a@x.hr', teme: ['rang-liste', 'toString'] }, {}, 400, 'TOPIC_INVALID'],
     [null, {}, 400, 'EMAIL_INVALID'],
@@ -158,7 +161,7 @@ describe('prijava', () => {
 describe('potvrda i odjava', () => {
   it('otvaranje poveznice ne potvrđuje; potvrđuje tek gumb', async () => {
     await post(ana)
-    expect(await (await confirmPage(new Request(link(mails[0], 'potvrda')))).text()).toContain('Potvrđujem')
+    expect(await (await confirmPage(new Request(link(mails[0], 'potvrda')))).text()).toContain('Imam 16 ili više godina i potvrđujem')
     expect((await run()).poslano).toBe(0)
     expect((await accept(mails[0])).status).toBe(200)
     expect((await accept(mails[0])).status).toBe(200)

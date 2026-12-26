@@ -6,7 +6,8 @@ const EMAIL = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/
 const json = (body, status) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 const fail = (status, code, error) => json({ error, code }, status)
 
-// POST /api/email/rang-liste { email, teme: [...], privola: true, verzija }
+// POST /api/email/rang-liste { email, teme: [...], dob16: true, privola: true, verzija }
+// dob16 je izjava "imam 16 ili više godina". Datum rođenja se ne traži ni ne sprema.
 // 202 { status: 'provjeri_email' } i kad je adresa već prijavljena, da se ne otkriva.
 // Prijavljena adresa s drugim temama dobiva novu potvrdu; dotad vrijede stare.
 export async function POST(request) {
@@ -18,6 +19,7 @@ export async function POST(request) {
   if (!email || email.length > 254 || !EMAIL.test(email)) return fail(400, 'EMAIL_INVALID', 'Upiši ispravnu email adresu.')
   const topics = Array.isArray(body.teme) ? [...new Set(body.teme)] : []
   if (!topics.length || !topics.every(t => typeof t === 'string' && Object.hasOwn(TOPICS, t))) return fail(400, 'TOPIC_INVALID', 'Odaberi barem jednu temu.')
+  if (body.dob16 !== true) return fail(400, 'AGE_REQUIRED', 'Obavijesti su dostupne samo osobama koje imaju 16 ili više godina.')
   if (body.privola !== true || !CONSENT_VERSIONS.includes(body.verzija)) return fail(400, 'CONSENT_REQUIRED', 'Za obavijesti je potrebna privola. Osvježi stranicu i pokušaj ponovno.')
   if (!emailReady()) return fail(503, 'UNAVAILABLE', 'Obavijesti trenutačno nisu dostupne.')
 
