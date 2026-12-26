@@ -38,8 +38,13 @@ const seed = u => `
   insert into discere_answer_events (user_id, subject, is_correct) values ('${u}', 'bio', true);
   insert into discere_sim_state (user_id, subject) values ('${u}', 'bio');
   insert into family_invite_log (user_id) values ('${u}');
-  do $x$ begin -- tablica dolazi zasebnim PR-om
+  do $x$ begin -- tablice dolaze zasebnim PR-ovima
     if to_regclass('public.free_study_choice') is not null then insert into free_study_choice (user_id, studij_key) values ('${u}', 'k'); end if;
+    if to_regclass('public.kb_reports') is not null then
+      with a as (insert into kb_answers (subject, question, question_key, answer, state, writer, checker, agrees, calculation)
+        values ('mat', 'pitanje', '${u}', 'o', 'odbijeno', 'a', 'b', true, 'nije_potreban') returning id)
+      insert into kb_reports (answer_id, user_id) select id, '${u}' from a;
+    end if;
   end $x$;
   insert into game_question_reports (user_id, question_id, reason) values ('${u}', 'q', 'other');
   insert into game_sessions (id, user_id, subject_id, recipe, seed, manifest, content_version, runtime_version)
