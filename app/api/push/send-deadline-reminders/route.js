@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import webpush from 'web-push'
 import { continueCron } from '@/app/utils/cronNastavak'
+import { validEndpoint, validKeys } from '@/app/utils/pushSubscription'
 
 // Obavijesti idu u skupinama, redom po id-u pretplate. Kad ponestane vremena,
 // ostatak preuzima novi poziv; poslane preskače push_deadline_log.
@@ -98,7 +99,7 @@ export async function GET(request) {
     return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
   }
 
-  const results = { sent: 0, failed: 0, skipped: 0, errors: [] }
+  const results = { sent: 0, failed: 0, skipped: 0, rejected: 0, errors: [] }
   const byId = new Map(studiji.map(s => [s.id, s]))
 
   // Sve obavijesti koje pretplati danas pripadaju.
@@ -114,6 +115,11 @@ export async function GET(request) {
       return days === undefined ? [] : [{ sub, studij, kind, days, deadline: String(iso).slice(0, 10) }]
     })
   })
+
+  const record = async (sub, outcome) => {
+    const { error } = await supabase.rpc('record_push_result', { p_id: sub.id, p_outcome: outcome })
+    if (error) console.error('[send-deadline-reminders] ishod:', error.message)
+  }
 
   const claimOf = ({ sub, studij, kind, days, deadline }) =>
     ({ subscription_id: sub.id, studij_id: studij.id, kind, deadline, days_before: days })
@@ -140,17 +146,16 @@ export async function GET(request) {
         { timeout: SEND_TIMEOUT_MS }
       ))
       results.sent++
-      await supabase.from('push_subscriptions').update({ last_sent_at: now.toISOString() }).eq('id', sub.id)
+      await record(sub, 'sent')
     } catch (err) {
       results.failed++
       results.errors.push({ endpoint: sub.endpoint.slice(-20), error: err.message })
       // Neuspjelu smije poslati ponovljeni poziv.
       await supabase.from('push_deadline_log').delete().match(claimOf(job))
 
-      // Deaktiviraj expired subscription-e
-      if (err.statusCode === 404 || err.statusCode === 410) {
-        await supabase.from('push_subscriptions').update({ active: false }).eq('id', sub.id)
-      }
+      if (err.statusCode === 404 || err.statusCode === 410) await record(sub, 'gone')
+      // 401, 403 i 429 govore o našim ključevima ili količini, ne o ovoj pretplati.
+      else if (![401, 403, 429].includes(err.statusCode)) await record(sub, 'failed')
     }
   }
 
@@ -166,7 +171,16 @@ export async function GET(request) {
     const { data: subs, error } = await (last ? query.gt('id', last) : query).order('id').limit(PAGE)
     if (error) return broken('pretplate', error)
 
-    const jobs = subs.flatMap(due)
+    // Neispravna pretplata nikad ne može uspjeti; ne šalje se i gasi se odmah.
+    const usable = subs.filter(sub => validEndpoint(sub.endpoint) && validKeys(sub.p256dh, sub.auth_key))
+    const unusable = subs.filter(sub => !usable.includes(sub))
+    if (unusable.length) {
+      results.rejected += unusable.length
+      const { error: offError } = await supabase.from('push_subscriptions').delete().in('id', unusable.map(sub => sub.id))
+      if (offError) console.error('[send-deadline-reminders] neispravne pretplate:', offError.message)
+    }
+
+    const jobs = usable.flatMap(due)
     for (let n = 0; n < jobs.length; n += PARALLEL) {
       // Barem jedna skupina po pozivu, da niz uvijek napreduje.
       if (groups++ && Date.now() - started > START_LIMIT_MS) {

@@ -15,6 +15,7 @@
 // in-memory Mapu po procesu. Fallback je slabiji (po procesu), pa se svaki prelazak
 // na njega logira i svaki uspješan DB prolaz se zrcali u Mapu — inače bi prvi
 // zahtjev nakon ispada Supabasea prošao neograničeno za svakog korisnika.
+import { createHmac } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/server";
 
 export type RateLimitResult = { limited: boolean; retryAfterSec: number };
@@ -41,6 +42,8 @@ function memoryCheck(route: string, userId: string, windowMs: number): RateLimit
     return { limited: true, retryAfterSec: Math.ceil((windowMs - elapsed) / 1000) };
   }
   bucket.set(userId, now);
+  // Ključeva bez računa može biti neograničeno mnogo; najstariji izlaze prvi.
+  if (bucket.size > 5000) bucket.delete(bucket.keys().next().value as string);
   return { limited: false, retryAfterSec: 0 };
 }
 
@@ -55,18 +58,19 @@ function memoryTouch(route: string, userId: string, ts: number): void {
 // Postgres kodovi kad migracija nije pokrenuta.
 const UNDEFINED_TABLE = "42P01"; // tablica ne postoji
 const UNDEFINED_FUNCTION = "42883"; // RPC ne postoji
-const MISSING_MIGRATION = new Set([UNDEFINED_TABLE, UNDEFINED_FUNCTION]);
+const POSTGREST_NO_FUNCTION = "PGRST202"; // isto, kad ga PostgREST ne nađe u shemi
+const MISSING_MIGRATION = new Set([UNDEFINED_TABLE, UNDEFINED_FUNCTION, POSTGREST_NO_FUNCTION]);
 
 // Nedostajuća migracija je trajno stanje procesa — logiraj jednom po ruti, ne po zahtjevu.
 const _warnedMissingMigration = new Set<string>();
 
-function fallback(route: string, userId: string, windowMs: number, reason: unknown): RateLimitResult {
+function fallback(route: string, userId: string, windowMs: number, reason: unknown, rpc = ""): RateLimitResult {
   const missing = typeof reason === "string";
   if (missing) {
     if (!_warnedMissingMigration.has(route)) {
       _warnedMissingMigration.add(route);
       console.error(
-        `[rate-limit] ${route}: ai_rate_limit_try nedostupan (${reason}) — migracija nije pokrenuta. ` +
+        `[rate-limit] ${route}: ${rpc} nedostupan (${reason}) — migracija nije pokrenuta. ` +
           "Fallback na in-memory limit po procesu (ne vrijedi kroz instance)."
       );
     }
@@ -85,27 +89,55 @@ export async function checkRateLimit(
   route: string,
   windowMs: number
 ): Promise<RateLimitResult> {
+  return attempt("ai_rate_limit_try", () => ({ p_user_id: userId }), userId, route, windowMs);
+}
+
+/**
+ * Isto za zahtjeve bez računa: `key` je bilo koji tekst (npr. mrežna adresa).
+ * U bazu ide samo njegov sažetak s tajnim ključem, pa se izvorna vrijednost ne
+ * može ni pročitati ni pogoditi iz tablice.
+ */
+export async function checkRateLimitByKey(
+  key: string,
+  route: string,
+  windowMs: number
+): Promise<RateLimitResult> {
+  const args = () => {
+    const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!secret) throw new Error("SUPABASE_SERVICE_ROLE_KEY nije postavljen");
+    return { p_key_hash: createHmac("sha256", secret).update(`rate-limit:${key}`).digest("hex") };
+  };
+  return attempt("rate_limit_key_try", args, key, route, windowMs);
+}
+
+async function attempt(
+  rpc: string,
+  keyArgs: () => Record<string, string>,
+  userId: string,
+  route: string,
+  windowMs: number
+): Promise<RateLimitResult> {
   try {
     const admin = createAdminClient();
 
     // Jedan atomični poziv: RPC vrati 0 (prošlo, timestamp već pomaknut) ili
     // broj preostalih ms do kraja prozora (limited).
-    const { data, error } = await admin.rpc("ai_rate_limit_try", {
-      p_user_id: userId,
+    const { data, error } = await admin.rpc(rpc, {
+      ...keyArgs(),
       p_route: route,
       p_window_ms: windowMs,
     });
 
     if (error) {
       if (error.code && MISSING_MIGRATION.has(error.code)) {
-        return fallback(route, userId, windowMs, error.code);
+        return fallback(route, userId, windowMs, error.code, rpc);
       }
       throw error;
     }
 
     const remainingMs = Number(data);
     if (!Number.isFinite(remainingMs)) {
-      throw new Error(`ai_rate_limit_try vratio neočekivanu vrijednost: ${JSON.stringify(data)}`);
+      throw new Error(`${rpc} vratio neočekivanu vrijednost: ${JSON.stringify(data)}`);
     }
 
     const now = Date.now();
