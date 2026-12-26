@@ -72,7 +72,8 @@ declare
   v_subject text;
 begin
   delete from public.sim_progress s where s.user_id = new.user_id and s.attempt_id = new.attempt_id and not s.verified
-      and (new.exam_mode or not s.exam_mode) -- vježba ne smije obrisati ispit
+      -- Vježba ne smije obrisati stari ispit; svjež je rezervni upis istog ponavljanja.
+      and (new.exam_mode or not s.exam_mode or s.created_at > now() - interval '1 day')
     returning s.subject into v_subject;
   if v_subject <> new.subject then
     perform public.try_refresh_predmet_progress(new.user_id, public.derive_predmet_from_subject(v_subject));
@@ -215,8 +216,9 @@ end $$;
 -- Ima li zapis barem jedan neprazan odgovor.
 create function public.has_answers(p jsonb) returns boolean
 language sql immutable parallel safe set search_path = pg_catalog as $$
-  select exists (select 1 from jsonb_each(case when jsonb_typeof(p) = 'object' then p else '{}'::jsonb end) a
-                  where a.value not in ('null'::jsonb, '{}'::jsonb, '[]'::jsonb) and btrim(a.value #>> '{}') <> '')
+  -- I unutar složenog odgovora, npr. zadatka s nekoliko praznina.
+  select jsonb_typeof(p) = 'object' and jsonb_path_exists(p,
+    'strict $.** ? (@.type() == "number" || @.type() == "boolean" || (@.type() == "string" && @ like_regex "[^[:space:]]"))')
 $$;
 
 -- Potvrđuje ispit spremljen prije uvođenja potvrde, nakon što poslužitelj ponovno ocijeni

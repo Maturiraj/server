@@ -232,10 +232,16 @@ describe('službeni rezultat', () => {
   })
   it('prazni odgovori se ne broje, a zapis mlađi od dana čeka', async () => {
     const prazni = []
-    for (const answers of ['{"q1":null,"q2":" "}', '{"q1":[]}', '[null]', '"x"', '0']) prazni.push(await stari(1, { answers }))
+    for (const answers of ['{"q1":null,"q2":" "}', '{"q1":[]}', '{"q1":[null,""],"q2":{"a":" "}}', '{}', '[null]', '"x"', '0']) prazni.push(await stari(1, { answers }))
     for (const id of prazni) expect(await potvrdi(id)).toBe('no_answers')
-    expect(await potvrdi(await stari(2, { answers: '{"q1":false}' }))).toBe('confirmed')
+    expect(await potvrdi(await stari(2, { answers: '{"q1":[null,{"a":"b"}]}' }))).toBe('confirmed')
+    expect(await potvrdi(await stari(2, { exam_key: 'jos', answers: '{"q1":false}' }))).toBe('confirmed')
     expect(await potvrdi(await stari(1, { exam_key: 'novi', created_at: new Date().toISOString() }))).toBe('too_recent')
+  })
+  it('potvrđeno ponavljanje zamjenjuje svoj svježi rezervni upis', async () => {
+    await add({ attempt_id: 'ponovljen', pct: 99 })
+    await add({ attempt_id: 'ponovljen', pct: 30, exam_mode: false, verified: true }, 'service_role')
+    expect(await rows('select pct, exam_mode from sim_progress where user_id = $1', [ANA])).toEqual([{ pct: 30, exam_mode: false }])
   })
   it('u potvrđenom rezultatu ne ostaje ništa što je upisao preglednik', async () => {
     const id = await stari(1, { score_pct: 99, manual_pending: false, result_version: 1, unanswered: '["q9"]', earned_points: 9, max_points: 9 })
