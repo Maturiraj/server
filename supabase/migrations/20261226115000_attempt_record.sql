@@ -1,0 +1,196 @@
+-- Jedinstven zapis pokušaja: sim_progress prima i vježbe iz skripti, igre i prijemnih,
+-- a user_predmet_progress se iz njega izračunava za učenika, roditelje i medicinar.
+begin;
+
+-- Ishod po zadatku smije biti samo { oznaka: true | false | null }; null = ručno ocjenjivanje.
+create function public.question_results_valid(p jsonb) returns boolean
+language sql immutable parallel safe set search_path = pg_catalog as $$
+  select p is null or (jsonb_typeof(p) = 'object'
+    and (select count(*) <= 500 and coalesce(bool_and(
+           key ~ '^[A-Za-z0-9_.,:-]{1,64}$' and jsonb_typeof(value) in ('boolean', 'null')), true)
+         from jsonb_each(case when jsonb_typeof(p) = 'object' then p else '{}'::jsonb end)))
+$$;
+
+alter table public.sim_progress
+  add column source           text not null default 'ispit' check (source in ('ispit', 'skripta', 'igra', 'prijemni')),
+  -- Stupci koje ruta za ocjenjivanje i lib/discere/progress.js već šalju.
+  add column result_version   smallint,
+  add column score_pct        numeric(6,3) check (score_pct between 0 and 100),
+  add column earned_points    numeric(8,2),
+  add column max_points       numeric(8,2),
+  add column manual_pending   boolean not null default false,
+  add column unanswered       jsonb not null default '[]'::jsonb,
+  add column flagged          jsonb not null default '[]'::jsonb,
+  add column question_results jsonb,
+  -- true smije upisati samo poslužitelj; vidi politiku ispod.
+  add column verified         boolean not null default false,
+  add constraint sim_progress_points_valid check (earned_points >= 0 and earned_points <= max_points),
+  add constraint sim_progress_question_results_valid check (public.question_results_valid(question_results)),
+  -- Novi izvori moraju imati ključ pokušaja, a vježba se ne smije brojiti kao ispit.
+  add constraint sim_progress_source_valid check (
+    source = 'ispit' or (attempt_id is not null and (source = 'prijemni' or not exam_mode)));
+
+drop policy if exists "sim_progress insert own" on public.sim_progress;
+create policy "sim_progress insert own" on public.sim_progress
+  for insert with check (auth.uid() = user_id and not verified);
+-- Pokušaj se ne mijenja ni ne briše, osim s računom.
+revoke update, delete, truncate on public.sim_progress from anon, authenticated;
+grant select, insert on public.sim_progress to service_role;
+
+-- Vrijeme pokušaja određuje baza; samo poslužitelj smije upisati stariji pokušaj.
+create function public.stamp_attempt() returns trigger
+language plpgsql set search_path = pg_catalog as $$
+begin
+  if current_user in ('anon', 'authenticated') then new.created_at := now(); end if;
+  return new;
+end $$;
+create trigger trg_sim_progress_stamp before insert on public.sim_progress
+  for each row execute function public.stamp_attempt();
+
+-- Preglednik je isti pokušaj možda već spremio sam; potvrđeni zapis ga zamjenjuje.
+create function public.replace_unverified_attempt() returns trigger
+language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  delete from public.sim_progress s where s.user_id = new.user_id and s.attempt_id = new.attempt_id and not s.verified;
+  return new;
+end $$;
+revoke all on function public.replace_unverified_attempt() from public, anon, authenticated, service_role;
+create trigger trg_sim_progress_verified before insert on public.sim_progress
+  for each row when (new.verified and new.attempt_id is not null) execute function public.replace_unverified_attempt();
+
+-- Naziv je prva riječ naziva predmeta, malim slovima, kako ga traže medicinar i roditelji.
+create or replace function public.derive_predmet_from_subject(subj text)
+returns text language sql immutable set search_path = pg_catalog as $$
+  select case split_part(subj, '-', 1)
+    when 'mat' then 'matematika' when 'hrv' then 'hrvatski' when 'eng' then 'engleski'
+    when 'bio' then 'biologija'  when 'kem' then 'kemija'   when 'fiz' then 'fizika'
+    when 'inf' then 'informatika' when 'pov' then 'povijest' when 'geo' then 'geografija'
+    when 'soc' then 'sociologija' when 'psi' then 'psihologija' when 'pig' then 'politika'
+    when 'fil' then 'filozofija' when 'log' then 'logika'   when 'eti' then 'etika'
+    when 'vje' then 'vjeronauk'  when 'lik' then 'likovna'  when 'gla' then 'glazbena'
+    when 'nje' then 'njemački'   when 'fra' then 'francuski' when 'tal' then 'talijanski'
+    when 'spn' then 'španjolski' when 'lat' then 'latinski' when 'grk' then 'grčki'
+  end
+$$;
+
+-- Računa cijeli redak predmeta iz zapisa, umjesto da pribraja: ponovljen poziv ne mijenja broj.
+-- Uzima zadnjih 1000 pokušaja, da trajanje ne raste s poviješću.
+create function public.refresh_predmet_progress(p_user uuid, p_predmet text) returns void
+language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  with attempts as materialized (
+    select s.source, s.exam_mode, s.pct::numeric as pct, s.created_at, s.topic_breakdown,
+           greatest(s.total, 0)::numeric as total, least(greatest(s.correct, 0), greatest(s.total, 0))::numeric as correct
+    from public.sim_progress s
+    where s.user_id = p_user and public.derive_predmet_from_subject(s.subject) = p_predmet
+    order by s.created_at desc limit 1000
+  ), exams as (
+    select a.pct, a.created_at from attempts a where a.exam_mode
+    union all
+    select case when b.value ->> 'pct' ~ '^[0-9]{1,3}([.][0-9]+)?$' then least((b.value ->> 'pct')::numeric, 100) end,
+           coalesce(t.finished_at, t.created_at)
+    from public.simulator_attempts t
+    cross join lateral jsonb_each(case when jsonb_typeof(t.breakdown) = 'object' then t.breakdown else '{}'::jsonb end) b
+    where t.user_id = p_user and t.status = 'completed'
+      and coalesce(public.derive_predmet_from_subject(b.key), b.key) = p_predmet
+  ), answers as (
+    select e.is_correct, e.topic, e.created_at from public.discere_answer_events e
+    where e.user_id = p_user and public.derive_predmet_from_subject(e.subject) = p_predmet
+    order by e.created_at desc limit 1000
+  ), practice as (
+    select a.correct, a.total, a.created_at from attempts a where not a.exam_mode
+    union all
+    select e.is_correct::int, 1, e.created_at from answers e
+  ), topics as (
+    -- Samo { correct, total }, u broju ocijenjenih zadataka. Zapis u bodovima { earned, possible }
+    -- broji i neocijenjene eseje kao nulu, pa iz njega slaba tema ne smije nastati.
+    select t.key as topic, (t.value ->> 'correct')::numeric as good, (t.value ->> 'total')::numeric as total
+    from attempts a
+    cross join lateral jsonb_each(case when jsonb_typeof(a.topic_breakdown) = 'object' then a.topic_breakdown else '{}'::jsonb end) t
+    where length(t.key) <= 80 and case when t.value ->> 'correct' ~ '^[0-9]{1,6}$' and t.value ->> 'total' ~ '^[0-9]{1,6}$'
+      then (t.value ->> 'total')::integer > 0 else false end
+    union all
+    select e.topic, e.is_correct::int, 1 from answers e where e.topic is not null
+  ), weak as (
+    -- Prag od pet zadataka vrijedi za zbroj svih pokušaja, a ne za pojedini upis.
+    select t.topic, sum(t.total) as attempts, sum(least(t.good, t.total)) as good
+    from topics t group by t.topic having sum(t.total) >= 5
+    order by sum(least(t.good, t.total)) / sum(t.total), sum(t.total) desc, t.topic limit 20
+  )
+  insert into public.user_predmet_progress as p
+    (user_id, predmet, vjezbe_total_attempts, vjezbe_correct, vjezbe_accuracy,
+     simulator_attempts_count, simulator_best_score, simulator_last_score, weak_topics, last_activity_at, updated_at)
+  select p_user, p_predmet,
+    least(v.total, 2147483647)::integer, least(v.correct, 2147483647)::integer, round(100 * v.correct / nullif(v.total, 0), 2),
+    (select count(*) from exams), (select max(e.pct) from exams e),
+    (select e.pct from exams e where e.pct is not null order by e.created_at desc limit 1),
+    coalesce((select jsonb_agg(jsonb_build_object('topic', w.topic, 'attempts', w.attempts, 'correct', w.good,
+      'accuracy', round(100 * w.good / w.attempts, 1)) order by w.good / w.attempts, w.attempts desc, w.topic) from weak w), '[]'::jsonb),
+    greatest(v.latest, (select max(e.created_at) from exams e)), now()
+  from (select coalesce(sum(x.total), 0) as total, coalesce(sum(x.correct), 0) as correct, max(x.created_at) as latest from practice x) v
+  on conflict (user_id, predmet) do update set
+    vjezbe_total_attempts = excluded.vjezbe_total_attempts, vjezbe_correct = excluded.vjezbe_correct,
+    vjezbe_accuracy = excluded.vjezbe_accuracy, simulator_attempts_count = excluded.simulator_attempts_count,
+    simulator_best_score = excluded.simulator_best_score, simulator_last_score = excluded.simulator_last_score,
+    weak_topics = excluded.weak_topics, last_activity_at = greatest(p.last_activity_at, excluded.last_activity_at), updated_at = now();
+end $$;
+revoke all on function public.refresh_predmet_progress(uuid, text) from public, anon, authenticated, service_role;
+
+-- Zbroj se može ponovno izračunati, pokušaj ne; zato kvar ili čekanje zbroja ne ruši upis.
+create function public.try_refresh_predmet_progress(p_user uuid, p_predmet text) returns void
+language plpgsql security definer set search_path = pg_catalog set lock_timeout = '500ms' as $$
+begin
+  if p_user is null or p_predmet is null then return; end if;
+  -- Dva istodobna pokušaja: drugi čeka i vidi prvi.
+  perform pg_advisory_xact_lock(hashtext('predmet_progress'), hashtext(p_user::text || p_predmet));
+  perform public.refresh_predmet_progress(p_user, p_predmet);
+exception when others then
+  raise warning 'predmet_progress: %', sqlstate;
+end $$;
+revoke all on function public.try_refresh_predmet_progress(uuid, text) from public, anon, authenticated, service_role;
+
+-- Jednom po naredbi i uvijek istim redoslijedom, i kad naredba upiše više redaka.
+create function public.sync_attempt_progress() returns trigger
+language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  r record;
+begin
+  for r in select distinct n.user_id, public.derive_predmet_from_subject(n.subject) as predmet from new_rows n order by 1, 2 loop
+    perform public.try_refresh_predmet_progress(r.user_id, r.predmet);
+  end loop;
+  return null;
+end $$;
+revoke all on function public.sync_attempt_progress() from public, anon, authenticated, service_role;
+create trigger trg_sim_progress_sync after insert on public.sim_progress
+  referencing new table as new_rows for each statement execute function public.sync_attempt_progress();
+
+-- Stari okidači prelaze na isti izračun. Dosadašnji je brisao teme s manje od pet odgovora
+-- pri svakom upisu, pa se nijedna nije mogla skupiti.
+drop trigger if exists trg_discere_answer_sync on public.discere_answer_events;
+create trigger trg_discere_answer_sync after insert on public.discere_answer_events
+  referencing new table as new_rows for each statement execute function public.sync_attempt_progress();
+drop function public.sync_discere_progress();
+
+create or replace function public.sync_simulator_progress() returns trigger
+language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  v_key text;
+begin
+  if new.status = 'completed' and jsonb_typeof(new.breakdown) = 'object' then
+    for v_key in select distinct coalesce(public.derive_predmet_from_subject(k), k) from jsonb_object_keys(new.breakdown) k order by 1 loop
+      perform public.try_refresh_predmet_progress(new.user_id, v_key);
+    end loop;
+  end if;
+  return new;
+end $$;
+
+-- Zbroj pišu samo okidači; učenik ga čita, ali ga ne može prepraviti.
+drop policy if exists "progress_write_own" on public.user_predmet_progress;
+revoke insert, update, delete, truncate on public.user_predmet_progress from anon, authenticated;
+
+-- Roditelj dobiva samo postotke, i to preko poslužitelja. Izravan pristup bi mu dao i slabe
+-- teme te odgovore iz simulatora.
+drop policy if exists "parent_read_child_predmet_progress" on public.user_predmet_progress;
+drop policy if exists "parent_read_child_simulator_attempts" on public.simulator_attempts;
+
+commit;
