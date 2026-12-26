@@ -12,7 +12,10 @@ const LUKA = '00000000-0000-4000-8000-000000000002'
 const req = n => `10000000-0000-4000-8000-00000000000${n}`
 
 describe('istekle rezervacije', () => {
-  let db
+  let db, pocetne, dopunjene
+  const funkcije = async () => (await db.query(`select oid::regprocedure::text f, prosrc, prosecdef, proconfig, provolatile,
+    has_function_privilege('anon', oid, 'EXECUTE') a, has_function_privilege('authenticated', oid, 'EXECUTE') u, has_function_privilege('service_role', oid, 'EXECUTE') s
+    from pg_proc where proname like 'ai_usage_%' order by 1`)).rows
   const one = async (q, p) => Object.values((await db.query(q, p)).rows[0])[0]
   const reserve = (n, amount, user = ANA, period = '2026-12-01', budget = 100, limit = null) =>
     one(`select public.ai_usage_reserve($1, $2, 'ai-profesor', 'm', $3, $4, $5, now() + interval '10 minutes', $6)`, [user, req(n), period, budget, amount, limit])
@@ -28,10 +31,21 @@ describe('istekle rezervacije', () => {
       alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
       create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${ANA}'), ('${LUKA}');`)
     await db.exec(sql('20260922000000_ai_usage_ledger.sql'))
+    // Postojeća baza ima samo tablice te reserve i complete.
+    pocetne = await funkcije()
+    await db.exec(`drop function ai_usage_mark_uncertain; drop function ai_usage_release; drop function ai_usage_stats; drop function ai_usage_prune;
+      alter table ai_usage_reservations rename constraint ai_usage_reservations_state_check to stanje`)
+    await db.exec(sql('20261226155000_ai_usage_functions.sql'))
+    dopunjene = await funkcije()
+    await db.exec(sql('20261226155000_ai_usage_functions.sql'))
     await db.exec(sql('20261226160000_ai_usage_expire.sql'))
   })
   afterEach(() => db.close())
 
+  it('dopuna vraća točno one funkcije koje je evidencija imala, s istim pravima', () => {
+    expect(pocetne).toHaveLength(6)
+    expect(dopunjene).toEqual(pocetne)
+  })
   it('vraća samo neiskorišten iznos, a potvrđenu potrošnju ne dira', async () => {
     await reserve(1, 30); await complete(1, 25)
     await reserve(2, 40)

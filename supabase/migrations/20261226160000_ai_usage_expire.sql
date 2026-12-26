@@ -3,7 +3,18 @@
 begin;
 
 -- 'expired' = ishod nije stigao. Za razliku od 'released', poruka se i dalje broji.
-alter table public.ai_usage_reservations drop constraint ai_usage_reservations_state_check;
+do $$
+declare
+  v_name text;
+begin
+  -- Naziv ograničenja na postojećoj bazi može biti drugačiji.
+  for v_name in
+    select c.conname from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and c.conkey = array[a.attnum]
+    where c.conrelid = 'public.ai_usage_reservations'::regclass and c.contype = 'c' and a.attname = 'state'
+  loop
+    execute format('alter table public.ai_usage_reservations drop constraint %I', v_name);
+  end loop;
+end $$;
 alter table public.ai_usage_reservations add constraint ai_usage_reservations_state_check
   check (state in ('reserved', 'uncertain', 'completed', 'released', 'expired'));
 create index ai_usage_reservations_open_idx on public.ai_usage_reservations (expires_at) where state = 'reserved';
