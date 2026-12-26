@@ -121,6 +121,17 @@ describe('potvrda poslužitelja', () => {
     expect(await zbroj()).toBeUndefined()
     expect(await rows('select 1 as ok from sim_progress where user_id = $1', [ANA])).toHaveLength(1)
   })
+  it('jedan pokušaj simulatora osvježava najviše 12 predmeta', async () => {
+    const breakdown = JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`p${i}`, { pct: 1 }])))
+    await db.query(`insert into simulator_attempts (user_id, predmeti, question_count, time_limit_s, question_ids, breakdown) values ('${ANA}', '{m}', 1, 1, '{q}', $1)`, [breakdown])
+    await as('authenticated', `update simulator_attempts set status = 'completed'`)
+    expect(await rows('select count(*)::int n from user_predmet_progress where user_id = $1', [ANA])).toEqual([{ n: 12 }])
+  })
+  it('zbroj koji ne stigne u roku ne ruši upis', async () => {
+    await db.exec(`create or replace function public.refresh_predmet_progress(p_user uuid, p_predmet text) returns void language plpgsql as $f$ begin raise query_canceled; end $f$`)
+    await add()
+    expect(await rows('select 1 as ok from sim_progress where user_id = $1', [ANA])).toHaveLength(1)
+  })
   it('više pokušaja u jednoj naredbi', async () => {
     await as('service_role', `insert into sim_progress (user_id, subject, exam_key, pct) select '${ANA}', s, 'k', 50 from unnest(array['mat', 'hrv', 'mat', 'nepoznat']) s`)
     expect([(await zbroj()).simulator_attempts_count, (await zbroj('hrvatski')).simulator_attempts_count]).toEqual([2, 1])

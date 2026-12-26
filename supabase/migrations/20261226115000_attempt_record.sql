@@ -159,7 +159,8 @@ revoke all on function public.refresh_predmet_progress(uuid, text) from public, 
 create function public.try_refresh_predmet_progress(p_user uuid, p_predmet text) returns void
 language plpgsql security definer set search_path = pg_catalog set lock_timeout = '500ms' as $$
 begin
-  if p_user is null or p_predmet is null then return; end if;
+  -- Istek vremena se niže hvata, pa jedna naredba smije na zbrojeve potrošiti najviše 2 s.
+  if p_user is null or p_predmet is null or clock_timestamp() > statement_timestamp() + interval '2 s' then return; end if;
   -- Dva istodobna pokušaja: drugi čeka i vidi prvi.
   perform pg_advisory_xact_lock(hashtext('predmet_progress'), hashtext(p_user::text || p_predmet));
   perform public.refresh_predmet_progress(p_user, p_predmet);
@@ -197,7 +198,8 @@ declare
   v_key text;
 begin
   if new.status = 'completed' and jsonb_typeof(new.breakdown) = 'object' then
-    for v_key in select distinct coalesce(public.derive_predmet_from_subject(k), k) from jsonb_object_keys(new.breakdown) k order by 1 loop
+    for v_key in select distinct coalesce(public.derive_predmet_from_subject(k), k) from jsonb_object_keys(new.breakdown) k
+        where length(k) <= 40 order by 1 limit 12 loop
       perform public.try_refresh_predmet_progress(new.user_id, v_key);
     end loop;
   end if;
