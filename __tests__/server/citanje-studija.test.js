@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { as, migrated } from './baza-studija.mjs'
 
-const migration = readFileSync('supabase/migrations/20261226120000_studiji_read_access.sql', 'utf8')
+const migration = readFileSync('supabase/migrations/20261231020000_studiji_read_access.sql', 'utf8')
 const ADMIN = '00000000-0000-4000-8000-000000000001'
 let db, before
 const client = ['anon', 'authenticated']
