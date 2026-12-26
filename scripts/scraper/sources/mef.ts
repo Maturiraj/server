@@ -6,6 +6,7 @@
  * i moraju se validirati.
  */
 
+import { parseThreshold } from '../../../supabase/functions/scrape-azvo/diff'
 import { ScraperSource, ScrapedRow } from './types'
 import * as cheerio from 'cheerio'
 
@@ -30,9 +31,9 @@ export const mefSource: ScraperSource = {
     $('table.upisi-rezultati tbody tr').each((_, el) => {
       const cells = $(el).find('td')
       const studij = $(cells[0]).text().trim()
-      const prag = parseInt($(cells[1]).text().replace(/\D/g, ''), 10)
+      const prag = parseThreshold($(cells[1]).text())
 
-      if (studij && !isNaN(prag)) {
+      if (studij && prag !== null) {
         rows.push({
           studij_naziv: studij,
           fakultet_hint: 'Medicinski fakultet Zagreb',

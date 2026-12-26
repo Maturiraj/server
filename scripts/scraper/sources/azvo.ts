@@ -7,6 +7,7 @@
  * Testiraj lokalno prije pokretanja na produkciji.
  */
 
+import { parseThreshold } from '../../../supabase/functions/scrape-azvo/diff'
 import { ScraperSource, ScrapedRow } from './types'
 import { scrapeFetch, sleep, RATE_LIMIT_MS } from '../http'
 
@@ -48,7 +49,7 @@ export const azvoSource: ScraperSource = {
         studij_naziv: r.studij as string,
         fakultet_hint: r.fakultet as string,
         godina,
-        prag: (r.bodovi_min as number | undefined) ?? null,
+        prag: parseThreshold(r.bodovi_min),
         prijavljenih: (r.prijavljenih as number | undefined) ?? null,
         upisanih: (r.upisanih as number | undefined) ?? null,
         raw_payload: r,
