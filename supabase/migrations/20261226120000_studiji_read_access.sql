@@ -3,8 +3,10 @@
 -- REDOSLIJED: primijeni tek kad su objavljene nove rute modula prijemni i kad ovi
 -- čitači više ne čitaju pragovi, studiji_view ni studiji.opis/gradivo iz preglednika:
 --   app/prijemni/page.js i components/prijemni/TrendChart.jsx (lib/prijemni/api.js)
+--   components/prijemni/PrijemniListView.jsx (pragovi.last_verified_at)
 --   app/medicinar/[studijId]/page.js
 --   app/admin/prijemni/page.js
+--   app/api/og/compare/route.js (popravak je u grani fix/istek-plana)
 -- Prije toga bi te stranice ostale bez podataka. Otvorene kartice treba osvježiti.
 begin;
 

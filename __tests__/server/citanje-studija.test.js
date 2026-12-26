@@ -13,6 +13,8 @@ beforeAll(async () => {
     list: await as(db, 'anon', 'select * from studiji_javno order by id'),
     view: await as(db, 'service_role', 'select * from studiji_view order by id'),
   }
+  // Migracija ne smije ovisiti o pravima koja baza možda ne daje sama.
+  await db.exec('revoke all on studiji, pragovi, studiji_view, fakulteti, pragovi_id_seq from service_role')
   await db.exec(migration)
   await db.exec(migration)
 }, 60_000)
@@ -28,6 +30,10 @@ describe('čitanje studija nakon zatvaranja', () => {
   it.each(client)('%s i dalje čita javni popis i podatke za sliku usporedbe', async role => {
     expect(await as(db, role, 'select * from studiji_javno order by id')).toEqual(before.list)
     expect((await as(db, role, 'select s.id, s.naziv, f.grad, f.sym, f.color from studiji s join fakulteti f on f.id = s.fakultet_id')).length).toBeGreaterThan(5)
+  })
+  it('klijentu na pogledu i tablicama ostaje samo čitanje javnih stupaca studija', async () => {
+    const { rows } = await db.query(`select distinct table_name::text t from information_schema.role_table_grants where grantee in ('anon', 'authenticated') and table_name in ('studiji', 'pragovi', 'studiji_view')`)
+    expect(rows).toEqual([])
   })
   it('klijent ne može pisati, a poslužitelj čita sve kao prije i upisuje', async () => {
     for (const role of client) for (const q of [`update studiji set naziv = 'x'`, 'delete from studiji', 'truncate pragovi cascade', `insert into pragovi (studij_id, godina, prag) values ('mef_zg__medicina', 2020, 1)`]) {
