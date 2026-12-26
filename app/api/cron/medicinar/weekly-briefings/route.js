@@ -3,13 +3,14 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { isParentLinkingV2Enabled } from '@/lib/config/featureFlags'
 import { appUrl } from '@/app/utils/appUrl'
 
-// Jedan poziv obradi seriju i pokrene sljedeću. Gdje je stao, zna se iz
-// ai_briefings: ponovljeni poziv preskače korisnike koji pregled za ovaj tjedan
-// već imaju. `nastavak` samo sprječava da neuspjeli korisnik zaustavi niz.
-export const maxDuration = 60
-const SERIES = 10
-const START_LIMIT_MS = 25_000 // novi korisnik ne kreće nakon toga
-const CALL_TIMEOUT_MS = 28_000
+// Jedan poziv obrađuje koliko stigne, a ostatak pokreće u novom. Gdje je stao, zna
+// se iz ai_briefings: ponovljeni poziv preskače korisnike koji pregled za ovaj
+// tjedan već imaju. `nastavak` samo sprječava da neuspjeli korisnik zaustavi niz.
+export const maxDuration = 300
+const START_LIMIT_MS = 240_000 // novi korisnik ne kreće nakon toga
+const CALL_TIMEOUT_MS = 45_000
+const LEASE_SEC = 330
+const JOB = 'weekly-briefings'
 const THROTTLE_MS = 1_500 // Claude rate limits
 const PAGE = 1000 // supabase/config.toml: max_rows
 
@@ -36,19 +37,22 @@ async function selectAll(query, key) {
 // kao family_plan_for_user).
 async function familyProUsers(supabase, ownPro) {
   if (!isParentLinkingV2Enabled()) return []
-  const { data: ids, error } = await supabase.rpc('family_pro_user_ids')
-  if (error) {
-    console.error('[weekly-briefings] family_pro_user_ids:', error.message)
-    return []
+  const ids = []
+  for (let after = null; ;) {
+    const { data, error } = await supabase.rpc('family_pro_user_ids_page', { p_after: after, p_limit: PAGE })
+    if (error) throw new Error(`obitelj: ${error.message}`)
+    ids.push(...data)
+    if (data.length < PAGE) break
+    after = data[data.length - 1]
   }
   const own = new Set(ownPro.map(u => u.id))
-  const missing = (ids || []).filter(id => !own.has(id))
+  const missing = ids.filter(id => !own.has(id))
   const users = []
-  // Serije drže URL PostgREST upita kratkim.
+  // Skupine drže URL PostgREST upita kratkim.
   for (let n = 0; n < missing.length; n += 100) {
-    const { data, error: pageError } = await supabase.from('profiles').select(SELECT).in('id', missing.slice(n, n + 100))
-    if (pageError) console.error('[weekly-briefings] obitelj:', pageError.message)
-    users.push(...(data || []))
+    const { data, error } = await supabase.from('profiles').select(SELECT).in('id', missing.slice(n, n + 100))
+    if (error) throw new Error(`obitelj: ${error.message}`)
+    users.push(...data)
   }
   return users
 }
@@ -75,20 +79,38 @@ export async function GET(request) {
   }
 
   const started = Date.now()
-  const cursor = new URL(request.url).searchParams.get('nastavak') || ''
+  const params = new URL(request.url).searchParams
+  const cursor = params.get('nastavak') || ''
+  const holder = params.get('niz') || crypto.randomUUID()
   const supabase = createAdminClient()
 
+  const { data: free, error: leaseError } = await supabase.rpc('try_cron_lease', { p_job: JOB, p_holder: holder, p_seconds: LEASE_SEC })
+  if (leaseError) {
+    console.error('[weekly-briefings] zakup:', leaseError.message)
+    return NextResponse.json({ error: 'Posao nije moguće pokrenuti.' }, { status: 500 })
+  }
+  if (free === false) return NextResponse.json({ busy: true })
+  const release = () => supabase.rpc('try_cron_lease', { p_job: JOB, p_holder: holder, p_seconds: 0 })
+
   let waiting
+  let incomplete = false
   try {
     const ownPro = await selectAll(() => supabase.from('profiles').select(SELECT).eq('plan_type', 'pro'), 'id')
     const done = new Set((await selectAll(
       () => supabase.from('ai_briefings').select('user_id').eq('week_of', mondayOfWeek()), 'user_id',
     )).map(r => r.user_id))
-    waiting = [...queue(ownPro, 0), ...queue(await familyProUsers(supabase, ownPro), 1)]
+    // Kvar obiteljskog popisa ne smije zaustaviti ostale, ali ni proći kao uspjeh.
+    const family = await familyProUsers(supabase, ownPro).catch(error => {
+      console.error('[weekly-briefings]', error.message)
+      incomplete = true
+      return []
+    })
+    waiting = [...queue(ownPro, 0), ...queue(family, 1)]
       .filter(u => u.key > cursor && !done.has(u.id))
       .sort((a, b) => (a.key < b.key ? -1 : 1))
   } catch (error) {
     console.error('[weekly-briefings] popis korisnika:', error.message)
+    await release()
     return NextResponse.json({ error: 'Popis korisnika nije dostupan.' }, { status: 500 })
   }
 
@@ -96,7 +118,7 @@ export async function GET(request) {
   let last = null
   let stopped = false
 
-  for (const user of waiting.slice(0, SERIES)) {
+  for (const user of waiting) {
     if (last) {
       if (Date.now() - started > START_LIMIT_MS) break
       await new Promise(r => setTimeout(r, THROTTLE_MS))
@@ -130,13 +152,14 @@ export async function GET(request) {
 
   if (stopped) {
     console.error('[weekly-briefings] prekinuto: generiranje nije dostupno')
+    await release()
     return NextResponse.json({ ...results, stopped: true }, { status: 503 })
   }
 
   if (results.remaining > 0) {
     // Sljedeća serija radi u vlastitom pozivu; njezin se odgovor ne čeka.
     try {
-      const next = await fetch(`${appUrl()}${PATH}?nastavak=${encodeURIComponent(last)}`, {
+      const next = await fetch(`${appUrl()}${PATH}?niz=${holder}&nastavak=${encodeURIComponent(last)}`, {
         headers: { 'Authorization': `Bearer ${cronSecret}` },
         signal: AbortSignal.timeout(3_000),
       })
@@ -144,7 +167,9 @@ export async function GET(request) {
     } catch (error) {
       if (error?.name !== 'TimeoutError') console.error('[weekly-briefings] nastavak:', error?.message)
     }
-  }
+  } else await release()
 
-  return NextResponse.json(results)
+  return incomplete
+    ? NextResponse.json({ ...results, incomplete }, { status: 500 })
+    : NextResponse.json(results)
 }
