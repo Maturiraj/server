@@ -47,23 +47,37 @@ it('učenik računa samo vlastiti percentil, a poslužitelj svačiji', async () 
   expect(await percentil('service_role', null, other)).toBeGreaterThan(0)
   await expect(percentil('anon', null, mine)).rejects.toThrow(/permission denied/)
 })
-it('dovršen pokušaj i dalje sam dobiva percentil', async () => {
+it('dovršetak koji upiše poslužitelj sam računa percentil', async () => {
   for (let n = 2; n <= 10; n++) await pokusaj(n, 10)
   const mine = await pokusaj(1, null, 'in_progress')
-  await kao(db, 'authenticated', id(1), `update simulator_attempts set status = 'completed', score_pct = 60 where id = $1`, [mine])
-  expect((await db.query('select percentile::float p from simulator_attempts where id = $1', [mine])).rows).toEqual([{ p: 90 }])
+  await kao(db, 'service_role', null, `update simulator_attempts set status = 'completed', score_pct = 60 where id = $1`, [mine])
+  expect(await kao(db, 'authenticated', id(1), 'select percentile::float p from simulator_attempts')).toEqual([{ p: 90 }])
+})
+it('učenik svoje pokušaje čita, ali ih ne može upisati ni promijeniti', async () => {
+  await db.exec('grant update (score_pct) on simulator_attempts to authenticated')
+  await db.exec(sql(M))
+  const mine = await pokusaj(1, 77)
+  await pokusaj(2, 50)
+  expect(await kao(db, 'authenticated', id(1), 'select id from simulator_attempts')).toEqual([{ id: mine }])
+  for (const q of ['update simulator_attempts set score_pct = 50', 'delete from simulator_attempts', 'truncate simulator_attempts',
+    `insert into simulator_attempts (user_id, target_studij_id, predmeti, question_count, time_limit_s, question_ids, status, score_pct) values ('${id(1)}', '${T}', '{f}', 1, 1, '{q}', 'completed', 50)`]) {
+    await expect(kao(db, 'authenticated', id(1), q), q).rejects.toThrow(/permission denied/)
+  }
 })
 it('ispod deset različitih učenika nema ni statistike ni percentila', async () => {
   const mine = await pokusaj(1, 77)
   for (let n = 2; n <= 9; n++) { await pokusaj(n, 50); await pokusaj(n, 60) }
   await pokusaj(10, null)
   await pokusaj(11, 40, 'in_progress')
+  // Drugi studij ne ulazi u skupinu.
+  await db.query(`insert into simulator_attempts (user_id, target_studij_id, predmeti, question_count, time_limit_s, question_ids, status, score_pct) values ($1, 'vef__vet', '{f}', 1, 1, '{q}', 'completed', 5)`, [id(12)])
   expect(await statistika('authenticated', id(1))).toEqual([])
   expect(await percentil('authenticated', id(1), mine)).toBeNull()
-  await pokusaj(12, 20)
+  await pokusaj(12, 20.4)
   const [s] = await statistika('authenticated', id(1))
-  expect(s).toMatchObject({ unique_users: 11, max_score: null, median_score: 55 })
-  expect(Object.keys(s)).toEqual(['target_studij_id', 'total_attempts', 'unique_users', 'avg_score', 'median_score', 'p90_score', 'p75_score', 'p25_score', 'max_score'])
+  // Najbolji po učeniku: 77, osam puta 60 i 20,4.
+  expect(s).toEqual({ target_studij_id: T, total_attempts: 18, unique_users: 10, avg_score: '58', median_score: 60, p90_score: 62, p75_score: 60, p25_score: 60, max_score: null })
+  expect(await percentil('authenticated', id(1), mine)).toBe(90)
   await expect(statistika('anon', null)).rejects.toThrow(/permission denied/)
 })
 it('raniji percentil iz premale skupine se poništava, a iz dovoljne ostaje', async () => {
