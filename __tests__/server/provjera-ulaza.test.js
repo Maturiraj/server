@@ -73,7 +73,7 @@ describe('pretplata na obavijesti', () => {
   it('gasi se nestala i ona koja dugo ne uspijeva, a prolazni ispad je ne gasi', async () => {
     const [{ id }] = await add()
     const result = async outcome => (await as('service_role', 'select public.record_push_result($1, $2) active', [id, outcome]))[0].active
-    const later = days => db.exec(`update push_subscriptions set failed_since = failed_since - interval '${days} days', last_failed_on = last_failed_on - ${days}`)
+    const later = days => db.exec(`update push_subscriptions set failed_since = failed_since - interval '${days} days', last_failed_on = last_failed_on - ${days} where failed_count > 0`)
     // Osam obavijesti u jednom ispadu je jedan neuspješan dan, i kad se ispad ponovi.
     for (let n = 0; n < 8; n++) expect(await result('failed')).toBe(true)
     await later(20)
