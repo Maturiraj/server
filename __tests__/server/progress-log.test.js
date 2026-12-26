@@ -54,12 +54,20 @@ describe('progress_log', () => {
   })
 })
 
-it('postojeća tablica bez migracije zadržava podatke i dobiva kolone i zaštitu', async () => {
-  await db.exec(`create table public.progress_log (id uuid primary key default gen_random_uuid(), user_id uuid, plan_id uuid, subject_id text, logged_date date, hours_spent numeric);
+it.each([
+  ['bez stranih ključeva', 'user_id uuid', 'plan_id uuid'],
+  ['s ključem bez pravila', 'user_id uuid references auth.users(id)', 'plan_id uuid references public.study_plans(id)'],
+])('zatečena tablica %s zadržava podatke, a dobiva kolone, zaštitu i brisanje', async (_, user, plan) => {
+  await db.exec(`create table public.progress_log (id uuid primary key default gen_random_uuid(), ${user}, ${plan}, subject_id text, logged_date date, hours_spent numeric);
+    alter table public.progress_log enable row level security;
+    create policy "stara" on public.progress_log using (true);
     insert into progress_log (user_id, hours_spent) values ('${ANA}', 2)`)
+  if (!user.includes('references')) await db.exec('insert into progress_log (user_id, hours_spent) values (gen_random_uuid(), 9)')
   await db.exec(sql(MIGRATION))
   expect(await as(ANA, 'select hours_spent, week_id, mood from progress_log')).toEqual([{ hours_spent: '2', week_id: null, mood: null }])
   expect(await as(LUKA, 'select 1 from progress_log')).toEqual([])
+  await db.query('delete from auth.users where id = $1', [ANA])
+  expect((await db.query('select 1 from progress_log')).rows).toEqual([])
 })
 
 it('checklist_config čuva bodove i postignuća, uz zadane vrijednosti za postojeće retke', async () => {
