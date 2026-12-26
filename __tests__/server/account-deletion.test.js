@@ -55,6 +55,7 @@ const seed = u => `
   insert into parent_preferences (parent_id) values ('${u}');
   insert into paywall_events (user_id, event_type, metadata) values ('${u}', 'e', '{"q":"x"}');
   with p as (insert into study_plans (user_id) values ('${u}') returning id) insert into plan_weeks (plan_id) select id from p;
+  insert into progress_log (user_id, plan_id, hours_spent) select '${u}', id, 1 from study_plans where user_id = '${u}';
   insert into prijemni_events (user_id, event_type) values ('${u}', 'e');
   insert into push_subscriptions (user_id, endpoint, p256dh, auth_key) values ('${u}', 'https://fcm.googleapis.com/fcm/send/${u}', 'B${'A'.repeat(86)}', '${'A'.repeat(22)}');
   insert into reminders (user_id, studij_id, tip, target_date) select '${u}', id, 'ispit', '2026-06-01' from studiji limit 1;
