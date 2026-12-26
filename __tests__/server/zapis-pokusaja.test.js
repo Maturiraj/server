@@ -230,6 +230,24 @@ describe('službeni rezultat', () => {
     expect(await potvrdi(drugi)).toBe('official_exists')
     expect([await zapis(prazan), await zapis(drugi)]).toEqual(prije)
   })
+  it('prazni odgovori se ne broje, a zapis mlađi od dana čeka', async () => {
+    const prazni = []
+    for (const answers of ['{"q1":null,"q2":" "}', '{"q1":[]}', '[null]', '"x"', '0']) prazni.push(await stari(1, { answers }))
+    for (const id of prazni) expect(await potvrdi(id)).toBe('no_answers')
+    expect(await potvrdi(await stari(2, { answers: '{"q1":false}' }))).toBe('confirmed')
+    expect(await potvrdi(await stari(1, { exam_key: 'novi', created_at: new Date().toISOString() }))).toBe('too_recent')
+  })
+  it('u potvrđenom rezultatu ne ostaje ništa što je upisao preglednik', async () => {
+    const id = await stari(1, { score_pct: 99, manual_pending: false, result_version: 1, unanswered: '["q9"]', earned_points: 9, max_points: 9 })
+    await potvrdi(id, { ishodi: '{"q1":true,"esej":null}' })
+    expect(await rows('select score_pct::int, manual_pending, result_version, unanswered, earned_points from sim_progress where id = $1', [id]))
+      .toEqual([{ score_pct: 40, manual_pending: true, result_version: null, unanswered: [], earned_points: null }])
+  })
+  it('potvrđena vježba ne briše stari ispit s istim ključem', async () => {
+    const id = await stari(1, { attempt_id: 'stari-kljuc' })
+    await expect(add({ subject: 'eng', attempt_id: 'stari-kljuc', exam_mode: false, verified: true }, 'service_role')).rejects.toThrow(/attempt_uidx/)
+    expect(await potvrdi(id)).toBe('confirmed')
+  })
   it('odbija vježbu, drugi izvor, nepostojeći zapis, zauzet ključ i nepotpun rezultat', async () => {
     expect(await potvrdi(await stari(1, { exam_mode: false }))).toBe('not_exam')
     expect(await potvrdi(await stari(1, { source: 'prijemni', attempt_id: 'p' }))).toBe('not_exam')
@@ -238,6 +256,7 @@ describe('službeni rezultat', () => {
     await expect(potvrdi(id, { ishodi: null })).rejects.toThrow(/ATTEMPT_RESULT_REQUIRED/)
     await expect(potvrdi(id, { ishodi: '{"q1":"b"}' })).rejects.toThrow(/question_results_valid/)
     await add({ subject: 'eng', attempt_id: KLJUC, answers: '{"q1":"c"}' })
+    // Učenikov noviji zapis pod službenim ključem se ne dira; skripta ga samo ispiše.
     expect(await potvrdi(id)).toBe('key_taken')
   })
   it('nakon potvrde ni rezervni upis ni nova potvrda ne mijenjaju prvi rezultat', async () => {

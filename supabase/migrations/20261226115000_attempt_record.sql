@@ -72,6 +72,7 @@ declare
   v_subject text;
 begin
   delete from public.sim_progress s where s.user_id = new.user_id and s.attempt_id = new.attempt_id and not s.verified
+      and (new.exam_mode or not s.exam_mode) -- vježba ne smije obrisati ispit
     returning s.subject into v_subject;
   if v_subject <> new.subject then
     perform public.try_refresh_predmet_progress(new.user_id, public.derive_predmet_from_subject(v_subject));
@@ -211,9 +212,17 @@ begin
   return new;
 end $$;
 
+-- Ima li zapis barem jedan neprazan odgovor.
+create function public.has_answers(p jsonb) returns boolean
+language sql immutable parallel safe set search_path = pg_catalog as $$
+  select exists (select 1 from jsonb_each(case when jsonb_typeof(p) = 'object' then p else '{}'::jsonb end) a
+                  where a.value not in ('null'::jsonb, '{}'::jsonb, '[]'::jsonb) and btrim(a.value #>> '{}') <> '')
+$$;
+
 -- Potvrđuje ispit spremljen prije uvođenja potvrde, nakon što poslužitelj ponovno ocijeni
 -- spremljene odgovore. Datum, odgovori i ostali zapisi se ne mijenjaju. Vraća ishod:
 --   confirmed, already_verified (bez promjene), not_found, not_exam, no_answers,
+--   too_recent (mlađi od dana: preglednik ga možda još šalje pod starim ključem),
 --   not_first (stariji zapis istog ispita ima odgovore), official_exists, key_taken
 create function public.confirm_legacy_attempt(
   p_id uuid, p_pct integer, p_correct integer, p_total integer, p_grade text,
@@ -238,7 +247,8 @@ begin
   if not found then return 'not_found'; end if;
   if v_row.verified then return 'already_verified'; end if;
   if v_row.source <> 'ispit' or not v_row.exam_mode then return 'not_exam'; end if;
-  if v_row.answers in ('{}'::jsonb, '[]'::jsonb, 'null'::jsonb) then return 'no_answers'; end if;
+  if not public.has_answers(v_row.answers) then return 'no_answers'; end if;
+  if v_row.created_at > now() - interval '1 day' then return 'too_recent'; end if;
 
   if exists (select 1 from public.sim_progress s
               where s.user_id = v_row.user_id and s.subject = v_row.subject and s.exam_key = v_row.exam_key
@@ -247,7 +257,7 @@ begin
   end if;
   if exists (select 1 from public.sim_progress s
               where s.user_id = v_row.user_id and s.subject = v_row.subject and s.exam_key = v_row.exam_key
-                and s.exam_mode and s.source = 'ispit' and s.answers not in ('{}'::jsonb, '[]'::jsonb, 'null'::jsonb)
+                and s.exam_mode and s.source = 'ispit' and public.has_answers(s.answers)
                 and (s.created_at, s.id) < (v_row.created_at, v_row.id)) then
     return 'not_first';
   end if;
@@ -259,7 +269,11 @@ begin
   update public.sim_progress s set
     pct = p_pct, correct = p_correct, total = p_total, grade = p_grade,
     topic_breakdown = coalesce(p_topic_breakdown, '{}'::jsonb), question_results = p_question_results,
-    earned_points = p_earned_points, max_points = p_max_points, attempt_id = v_key, verified = true
+    earned_points = p_earned_points, max_points = p_max_points,
+    -- Ništa iz preglednika ne ostaje u potvrđenom rezultatu.
+    score_pct = p_pct, result_version = null, unanswered = '[]'::jsonb,
+    manual_pending = jsonb_path_exists(p_question_results, '$.* ? (@ == null)'),
+    attempt_id = v_key, verified = true
   where s.id = p_id;
   perform public.try_refresh_predmet_progress(v_row.user_id, public.derive_predmet_from_subject(v_row.subject));
   return 'confirmed';
