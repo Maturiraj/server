@@ -8,7 +8,7 @@ import { appUrl } from '@/app/utils/appUrl'
 
 const id = n => 'u' + String(n).padStart(4, '0')
 const users = count => Array.from({ length: count }, (_, n) => ({
-  id: id(n), user_target_studiji: [{ studij_id: 'staro', active: false }, { studij_id: 'cilj', active: true }],
+  id: id(n), pro_expires_at: null, user_target_studiji: [{ studij_id: 'staro', active: false }, { studij_id: 'cilj', active: true }],
 }))
 
 // Lažni PostgREST: najviše 1000 redaka po odgovoru, kao u supabase/config.toml.
@@ -27,9 +27,9 @@ function database({ profiles = [], briefings = [], error = null, family = [], fa
     },
     from: table => {
       const rows = table === 'profiles' ? profiles : briefings
-      const state = { after: null, key: null }
+      const state = { after: null, key: null, cols: '' }
       const query = {
-        select: () => query,
+        select: cols => { state.cols = cols; return query },
         eq: () => query,
         order: key => { state.key = key; return query },
         limit: () => query,
@@ -39,7 +39,9 @@ function database({ profiles = [], briefings = [], error = null, family = [], fa
           const found = state.key
             ? [...rows].sort((a, b) => (a[state.key] < b[state.key] ? -1 : 1)).filter(r => state.after === null || r[state.key] > state.after)
             : rows
-          return Promise.resolve({ data: error ? null : found.slice(0, 1000), error }).then(resolve, reject)
+          // Kao PostgREST: kolona koja nije zatražena ne stiže.
+          const page = found.slice(0, 1000).map(({ pro_expires_at, ...r }) => (state.cols.includes('pro_expires_at') ? { ...r, pro_expires_at } : r))
+          return Promise.resolve({ data: error ? null : page, error }).then(resolve, reject)
         },
       }
       return query
@@ -104,6 +106,19 @@ describe('weekly-briefings', () => {
     generated.length = 0
     database({ profiles: users(2), familyError: { message: 'x' } })
     expect(await run()).toMatchObject({ status: 500, body: { processed: 2, incomplete: true } })
+  })
+  it('istekli Pro ne dobiva pregled, osim ako mu ga daje obitelj', async () => {
+    const at = days => new Date(Date.now() + days * 86_400_000).toISOString()
+    const profiles = users(5).map((u, n) => ({ ...u, pro_expires_at: [null, at(1), at(-1), at(-1), 'neispravno'][n] }))
+    database({ profiles })
+    expect((await run()).body).toEqual({ processed: 2, failed: 0, remaining: 0 })
+    expect(generated).toEqual([id(0), id(1)])
+    vi.stubEnv('PARENT_PORTAL_ENABLED', 'true')
+    vi.stubEnv('PARENT_LINKING_V2_ENABLED', 'true')
+    generated.length = 0
+    database({ profiles, family: [id(1), id(3)] })
+    expect((await run()).body).toMatchObject({ processed: 3 })
+    expect(generated).toEqual([id(0), id(1), id(3)])
   })
   it('nakon prekida preskače korisnike koji pregled za ovaj tjedan već imaju', async () => {
     database({ profiles: users(5), briefings: [0, 1, 3].map(n => ({ user_id: id(n) })) })

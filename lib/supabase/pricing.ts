@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/client'
+import { getEffectiveTier } from '@/lib/billing/getEffectiveTier'
 
 export type PlanType = 'free' | 'standard' | 'pro'
 
@@ -8,10 +9,12 @@ export async function getUserPlan(): Promise<PlanType> {
   if (!session) return 'free'
   const { data } = await supabase
     .from('profiles')
-    .select('plan_type')
+    .select('plan_type, pro_expires_at')
     .eq('id', session.user.id)
     .single()
-  return (data?.plan_type as PlanType) || 'free'
+  // Isto pravilo kao proxy i useAuth, uključujući istek. Naplata 'standard' zove 'starter'.
+  const tier = getEffectiveTier(data)
+  return tier === 'starter' ? 'standard' : tier
 }
 
 // Hard fakulteti — trigger za Medicinar Mode
