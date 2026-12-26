@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { diffFromQuery, diffThreshold } from '@/supabase/functions/scrape-azvo/diff'
+import { diffFromQuery, diffThreshold, parseThreshold } from '@/supabase/functions/scrape-azvo/diff'
 
 const dir = 'supabase/migrations/'
 const ADMIN = '00000000-0000-4000-8000-000000000001'
@@ -42,7 +42,7 @@ const uvezi = async (values, godina = 2025, status = 'changed') => {
     values (gen_random_uuid(), 'mef_zg__medicina', 'Medicina', $1, $2, $3, $4, 'uvoz', $6, $5) returning id`, [godina, r.prag, r.prijavljenih, r.upisanih, status, r.url])
   return as(ADMIN, 'select apply_staging_batch(array[$1::bigint]) r', [id]).then(x => x[0].r)
 }
-const stanje = async (godina = 2025) => (await db.query(`select prag, prijavljenih p, upisanih u, source s, source_url url, verified v, last_verified_at::date::text d, last_verified_by b from pragovi where studij_id = 'mef_zg__medicina' and godina = $1`, [godina])).rows[0]
+const stanje = async (godina = 2025) => (await db.query(`select prag, prijavljenih p, upisanih u, source s, source_url url, verified v, last_verified_at::date::text d, last_verified_by b from pragovi where studij_id = 'mef_zg__medicina' and godina = $1`, [godina])).rows.map(r => ({ ...r, prag: r.prag === null ? null : Number(r.prag) }))[0]
 const PRIJE = { prag: 654, p: 900, u: 300, s: 'AZVO', url: 'https://azvo.hr', v: true, d: '2026-01-01', b: RANIJE }
 
 describe('uvoz pragova', () => {
@@ -61,6 +61,11 @@ describe('uvoz pragova', () => {
     expect(await stanje()).toEqual({ ...novo, prag: 0, p: 5, u: 0 })
     expect((await db.query('select distinct diff_status s, reviewed_by b from pragovi_staging')).rows).toEqual([{ s: 'applied', b: ADMIN }])
   })
+  it('decimalni prag prolazi kroz uvoz bez zaokruživanja', async () => {
+    await uvezi({ prag: 654.3 })
+    expect((await stanje()).prag).toBe(654.3)
+    expect((await db.query(`select new_values->'prag' p from pragovi_audit order by id desc limit 1`)).rows).toEqual([{ p: 654.3 }])
+  })
   it('nepotvrđen prag postaje potvrđen, a poveznica koje u uvozu nema ostaje', async () => {
     await uvezi({ prag: 641 }, 2024)
     expect(await stanje(2024)).toMatchObject({ prag: 641, v: true, url: 'https://uvoz.hr' })
@@ -77,7 +82,7 @@ describe('uvoz pragova', () => {
     await expect(obrisi(ADMIN, 'anon')).rejects.toThrow(/permission denied/)
     expect(await stanje()).toEqual(PRIJE)
     expect(await obrisi(ADMIN)).toEqual([{ r: true }])
-    expect((await db.query('select studij_id s, godina g, prag from pragovi where prag is not null order by g')).rows).toEqual([{ s: 'mef_zg__medicina', g: 2024, prag: 640 }, { s: 'vef__vet', g: 2025, prag: 500 }])
+    expect((await db.query('select studij_id s, godina g, prag from pragovi where prag is not null order by g')).rows).toEqual([{ s: 'mef_zg__medicina', g: 2024, prag: '640' }, { s: 'vef__vet', g: 2025, prag: '500' }])
     expect(await stanje()).toMatchObject({ prag: null, p: 900, u: 300, s: null, url: null, v: false, b: ADMIN })
     expect((await db.query(`select old_values->>'prag' o, new_values->>'prag' n, changed_by c from pragovi_audit order by id desc limit 1`)).rows).toEqual([{ o: '654', n: null, c: ADMIN }])
     expect(await obrisi(ADMIN)).toEqual([{ r: false }])
@@ -102,4 +107,8 @@ describe('usporedba pri uvozu', () => {
       status: 'changed', delta: { prag: { old: 654, new: 660 }, upisanih: { old: null, new: 300 } } })
     expect(diffThreshold(null, { prag: 0 })).toEqual({ status: 'new' })
   })
+  it.each([
+    [654.3, 654.3], ['654,3', 654.3], ['654.3', 654.3], [' 654,25 bodova ', 654.25], ['714', 714], ['1.000,5', 1000.5], ['1000', 1000], [0, 0],
+    ['1.000', null], ['654.123', null], ['654,3 / 700', null], ['', null], ['-', null], [null, null], [undefined, null], [NaN, null],
+  ])('prag iz izvora %j čita kao %j', (value, expected) => { expect(parseThreshold(value)).toBe(expected) })
 })

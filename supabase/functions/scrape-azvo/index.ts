@@ -12,7 +12,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import * as Sentry from 'npm:@sentry/deno'
-import { diffFromQuery } from './diff.ts'
+import { diffFromQuery, parseThreshold } from './diff.ts'
 
 // Initialise Sentry — set SENTRY_DSN in Supabase secrets:
 //   supabase secrets set SENTRY_DSN=https://xxx@oXXX.ingest.sentry.io/YYY
@@ -124,7 +124,7 @@ async function fetchAzvoRows(godina: number): Promise<ScrapedRow[]> {
       studij_naziv: r.studij as string,
       fakultet_hint: r.fakultet as string,
       godina,
-      prag: (r.bodovi_min as number | undefined) ?? null,
+      prag: parseThreshold(r.bodovi_min),
       prijavljenih: (r.prijavljenih as number | undefined) ?? null,
       upisanih: (r.upisanih as number | undefined) ?? null,
       raw_payload: r,

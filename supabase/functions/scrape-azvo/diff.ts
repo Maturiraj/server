@@ -29,3 +29,15 @@ export function diffFromQuery(
   if (result.error) throw new Error(`pragovi: ${result.error.message}`)
   return diffThreshold(result.data, row)
 }
+
+/**
+ * Prag iz izvora kao broj: 654.3, "654,3", "1.000,5" ili "654,3 bodova". Ono što se može
+ * pročitati na dva načina (npr. "1.000") ili nije broj daje null, pa se red ne primjenjuje.
+ */
+export function parseThreshold(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'string') return null
+  const text = value.trim().replace(/\s*bod(\.|ova|a)?$/i, '')
+  if (/^(\d{1,4}|\d\.\d{3})(,\d+)?$/.test(text) && !/^\d\.\d{3}$/.test(text)) return Number(text.replace('.', '').replace(',', '.'))
+  return /^\d{1,4}\.\d{1,2}$/.test(text) ? Number(text) : null
+}
