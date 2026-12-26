@@ -78,6 +78,12 @@ describe('podsjetnici za rokove', () => {
     expect(both[0].sent + both[1].sent).toBe(1230)
     expect(await run()).toMatchObject({ sent: 0, skipped: 1230 })
   })
+  it('poslužitelj koji ne završava odgovor ne zaustavlja ostale', async () => {
+    vi.stubGlobal('setTimeout', (fn, ms) => globalThis.setImmediate(fn, ms))
+    subs = subs.slice(0, 3)
+    mocks.send.mockReturnValueOnce(new Promise(() => {}))
+    expect(await run()).toMatchObject({ sent: 2, failed: 1 })
+  })
   it('neuspjela obavijest ne blokira ostale i šalje se ponovno', async () => {
     studiji = ['m', 'n'].map(id => ({ ...studiji[0], id }))
     subs = [{ ...subs[0], studij_ids: ['m', 'n'] }]

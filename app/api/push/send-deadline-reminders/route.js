@@ -46,6 +46,13 @@ function ensureWebPushConfigured() {
   return true
 }
 
+// Istek u web-pushu mjeri samo neaktivnost, pa bi spor poslužitelj držao cijelu skupinu.
+function withDeadline(promise) {
+  let timer
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('slanje traje predugo')), SEND_TIMEOUT_MS) })
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer))
+}
+
 export async function GET(request) {
   // Cron auth — fail-closed: ako CRON_SECRET nije postavljen, 'Bearer undefined' bi inače prošao
   const cronSecret = process.env.CRON_SECRET
@@ -127,11 +134,11 @@ export async function GET(request) {
       studij_id: studij.id,
     }
     try {
-      await webpush.sendNotification(
+      await withDeadline(webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth_key } },
         JSON.stringify(payload),
         { timeout: SEND_TIMEOUT_MS }
-      )
+      ))
       results.sent++
       await supabase.from('push_subscriptions').update({ last_sent_at: now.toISOString() }).eq('id', sub.id)
     } catch (err) {
