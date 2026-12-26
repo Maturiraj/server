@@ -19,7 +19,10 @@ const resend = new Resend(Deno.env.get('RESEND_API_KEY')!)
 
 const APP_URL      = Deno.env.get('APP_URL') || 'https://maturiraj.hr'
 const FROM_EMAIL   = Deno.env.get('FROM_EMAIL') || 'noreply@maturiraj.hr'
-const MATURA_DATE  = new Date('2026-06-01')
+// Prvi dan ispita prvog roka iz content/termini/matura-2027.json (Edge funkcija ga
+// ne može uvesti). weekly-reminder-datum.test.js pada kad se kalendar promijeni.
+const MATURA_DATE  = new Date('2027-06-01T00:00:00Z')
+const MATURA_LABEL = MATURA_DATE.toLocaleDateString('hr-HR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 
 function daysUntil(date: Date): number {
   return Math.max(0, Math.ceil((date.getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
@@ -146,7 +149,7 @@ function buildEmailHtml(data: {
           <div style="background:rgba(248,113,113,0.06);border:1px solid rgba(248,113,113,0.14);border-radius:16px;padding:14px;">
             <div style="font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:#6a82a8;margin-bottom:7px;">Do mature</div>
             <div style="font-size:30px;font-weight:900;color:${danaDoMature < 30 ? '#f87171' : danaDoMature < 60 ? '#e9b446' : '#e4edff'};line-height:1;margin-bottom:3px;">${danaDoMature}</div>
-            <div style="font-size:11px;color:#6a82a8;">dana · 1. lipnja 2026.</div>
+            <div style="font-size:11px;color:#6a82a8;">dana · ${MATURA_LABEL}</div>
           </div>
         </td>
       </tr>
