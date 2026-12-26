@@ -37,6 +37,11 @@ create policy "sim_progress insert own" on public.sim_progress
 revoke update, delete, truncate on public.sim_progress from anon, authenticated;
 grant select, insert on public.sim_progress to service_role;
 
+-- Službeni rezultat je jedan po učeniku i ispitu; ponovljeni ispit je vježba.
+-- Pri uvođenju su svi zapisi nepotvrđeni, pa indeks ne može pasti na postojećim podacima.
+create unique index sim_progress_official_uidx on public.sim_progress (user_id, subject, exam_key)
+  where verified and exam_mode and source = 'ispit';
+
 -- Vrijeme određuje baza; samo poslužitelj smije upisati stariji pokušaj.
 create function public.stamp_created_at() returns trigger
 language plpgsql set search_path = pg_catalog as $$
@@ -205,6 +210,62 @@ begin
   end if;
   return new;
 end $$;
+
+-- Potvrđuje ispit spremljen prije uvođenja potvrde, nakon što poslužitelj ponovno ocijeni
+-- spremljene odgovore. Datum, odgovori i ostali zapisi se ne mijenjaju. Vraća ishod:
+--   confirmed, already_verified (bez promjene), not_found, not_exam, no_answers,
+--   not_first (stariji zapis istog ispita ima odgovore), official_exists, key_taken
+create function public.confirm_legacy_attempt(
+  p_id uuid, p_pct integer, p_correct integer, p_total integer, p_grade text,
+  p_topic_breakdown jsonb, p_question_results jsonb,
+  p_earned_points numeric default null, p_max_points numeric default null
+) returns text
+language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  v_row public.sim_progress%rowtype;
+  v_key text;
+begin
+  if p_pct is null or p_correct is null or p_total is null or p_question_results is null then
+    raise exception 'ATTEMPT_RESULT_REQUIRED' using errcode = '22023';
+  end if;
+  select s.* into v_row from public.sim_progress s where s.id = p_id;
+  if not found then return 'not_found'; end if;
+
+  -- Ista brava kao lock_attempt, da nova predaja istog ispita ne prođe istodobno.
+  v_key := 'exam:' || v_row.subject || ':' || v_row.exam_key;
+  perform pg_advisory_xact_lock(hashtext(v_row.user_id::text), hashtext(v_key));
+  select s.* into v_row from public.sim_progress s where s.id = p_id for update;
+  if not found then return 'not_found'; end if;
+  if v_row.verified then return 'already_verified'; end if;
+  if v_row.source <> 'ispit' or not v_row.exam_mode then return 'not_exam'; end if;
+  if v_row.answers in ('{}'::jsonb, '[]'::jsonb, 'null'::jsonb) then return 'no_answers'; end if;
+
+  if exists (select 1 from public.sim_progress s
+              where s.user_id = v_row.user_id and s.subject = v_row.subject and s.exam_key = v_row.exam_key
+                and s.verified and s.exam_mode and s.source = 'ispit') then
+    return 'official_exists';
+  end if;
+  if exists (select 1 from public.sim_progress s
+              where s.user_id = v_row.user_id and s.subject = v_row.subject and s.exam_key = v_row.exam_key
+                and s.exam_mode and s.source = 'ispit' and s.answers not in ('{}'::jsonb, '[]'::jsonb, 'null'::jsonb)
+                and (s.created_at, s.id) < (v_row.created_at, v_row.id)) then
+    return 'not_first';
+  end if;
+  if exists (select 1 from public.sim_progress s
+              where s.user_id = v_row.user_id and s.attempt_id = v_key and s.id <> p_id) then
+    return 'key_taken';
+  end if;
+
+  update public.sim_progress s set
+    pct = p_pct, correct = p_correct, total = p_total, grade = p_grade,
+    topic_breakdown = coalesce(p_topic_breakdown, '{}'::jsonb), question_results = p_question_results,
+    earned_points = p_earned_points, max_points = p_max_points, attempt_id = v_key, verified = true
+  where s.id = p_id;
+  perform public.try_refresh_predmet_progress(v_row.user_id, public.derive_predmet_from_subject(v_row.subject));
+  return 'confirmed';
+end $$;
+revoke all on function public.confirm_legacy_attempt(uuid, integer, integer, integer, text, jsonb, jsonb, numeric, numeric) from public, anon, authenticated;
+grant execute on function public.confirm_legacy_attempt(uuid, integer, integer, integer, text, jsonb, jsonb, numeric, numeric) to service_role;
 
 -- Zbroj pišu samo okidači; učenik ga čita, ali ga ne može prepraviti.
 drop policy if exists "progress_write_own" on public.user_predmet_progress;

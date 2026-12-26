@@ -43,7 +43,7 @@ beforeAll(async () => {
     create function auth.jwt() returns jsonb language sql stable as $f$ select '{}'::jsonb $f$;`)
   for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
     if (file === THIS) await db.exec(`insert into auth.users (id, email) values ('${STARI}', 's@x.hr');
-      insert into sim_progress (user_id, subject, exam_key, pct, correct, total) values ('${STARI}', 'hrv', 'k', 80, 8, 10), ('${STARI}', 'nepoznat', 'k', 1, 0, 0)`)
+      insert into sim_progress (user_id, subject, exam_key, pct, correct, total) values ('${STARI}', 'hrv', 'k', 80, 8, 10), ('${STARI}', 'hrv', 'k', 70, 7, 10), ('${STARI}', 'nepoznat', 'k', 1, 0, 0)`)
     await db.exec(readFileSync(dir + file, 'utf8'))
   }
   await db.exec(`insert into auth.users (id, email) values ('${ANA}', 'ana@x.hr'), ('${MAMA}', 'mama@x.hr');
@@ -186,7 +186,70 @@ describe('zbroj po predmetu', () => {
     expect(await rows('select count(*)::int n from sim_progress where user_id = $1', [ANA])).toEqual([{ n: 4 }])
   })
   it('postojeći pokušaji su preračunati u migraciji', async () => {
-    expect(await zbroj('hrvatski', STARI)).toMatchObject({ simulator_attempts_count: 1, simulator_best_score: '80.00' })
+    expect(await zbroj('hrvatski', STARI)).toMatchObject({ simulator_attempts_count: 2, simulator_best_score: '80.00' })
+  })
+})
+
+describe('službeni rezultat', () => {
+  const KLJUC = 'exam:eng:2025_ljeto_A'
+  const stari = (dan, over = {}) => add({ subject: 'eng', pct: 90, answers: '{"q1":"b"}', attempt_id: null, created_at: `2026-0${dan}-01`, ...over }, 'service_role').then(r => r[0].id)
+  const potvrdi = (id, over = {}, role = 'service_role') => {
+    const r = { pct: 40, correct: 4, total: 10, grade: '2', teme: '{"gram":{"correct":4,"total":10}}', ishodi: '{"q1":false}', ...over }
+    return as(role, 'select public.confirm_legacy_attempt($1, $2, $3, $4, $5, $6, $7) r', [id, r.pct, r.correct, r.total, r.grade, r.teme, r.ishodi]).then(x => x[0].r)
+  }
+  const zapis = async id => (await rows('select pct, verified, attempt_id, exam_mode, answers, question_results, created_at::date::text dan from sim_progress where id = $1', [id]))[0]
+
+  it('jedan potvrđeni ispit po učeniku i ispitu, a ponavljanje je vježba', async () => {
+    await add({ verified: true, attempt_id: 'a' }, 'service_role')
+    await expect(add({ verified: true, attempt_id: 'b' }, 'service_role')).rejects.toThrow(/sim_progress_official_uidx/)
+    await add({ verified: true, attempt_id: 'b', exam_mode: false }, 'service_role')
+    await add({ verified: true, attempt_id: 'c', exam_key: 'drugi' }, 'service_role')
+    await add({ attempt_id: 'd' }); await add({ attempt_id: 'e' })
+  })
+  it('potvrđuje stari ispit uz isti datum i osvježava zbroj', async () => {
+    const id = await stari(1)
+    expect(await potvrdi(id)).toBe('confirmed')
+    expect(await zapis(id)).toEqual({ pct: 40, verified: true, attempt_id: KLJUC, exam_mode: true, answers: { q1: 'b' }, question_results: { q1: false }, dan: '2026-01-01' })
+    expect(await zbroj('engleski')).toMatchObject({ simulator_best_score: '40.00', weak_topics: [{ topic: 'gram' }] })
+  })
+  it('ponovni poziv ništa ne mijenja', async () => {
+    const id = await stari(1)
+    await potvrdi(id)
+    const prije = await zapis(id)
+    expect(await potvrdi(id, { pct: 99 })).toBe('already_verified')
+    expect(await zapis(id)).toEqual(prije)
+  })
+  it('potvrđuje samo prvi ispit s odgovorima, a ostale ne dira', async () => {
+    const prazan = await stari(1, { answers: '{}' })
+    const prvi = await stari(2)
+    const drugi = await stari(3)
+    const prije = [await zapis(prazan), await zapis(drugi)]
+    expect(await potvrdi(prazan)).toBe('no_answers')
+    expect(await potvrdi(drugi)).toBe('not_first')
+    expect(await potvrdi(prvi)).toBe('confirmed')
+    expect(await potvrdi(drugi)).toBe('official_exists')
+    expect([await zapis(prazan), await zapis(drugi)]).toEqual(prije)
+  })
+  it('odbija vježbu, drugi izvor, nepostojeći zapis, zauzet ključ i nepotpun rezultat', async () => {
+    expect(await potvrdi(await stari(1, { exam_mode: false }))).toBe('not_exam')
+    expect(await potvrdi(await stari(1, { source: 'prijemni', attempt_id: 'p' }))).toBe('not_exam')
+    expect(await potvrdi(MAMA)).toBe('not_found')
+    const id = await stari(1)
+    await expect(potvrdi(id, { ishodi: null })).rejects.toThrow(/ATTEMPT_RESULT_REQUIRED/)
+    await expect(potvrdi(id, { ishodi: '{"q1":"b"}' })).rejects.toThrow(/question_results_valid/)
+    await add({ subject: 'eng', attempt_id: KLJUC, answers: '{"q1":"c"}' })
+    expect(await potvrdi(id)).toBe('key_taken')
+  })
+  it('nakon potvrde ni rezervni upis ni nova potvrda ne mijenjaju prvi rezultat', async () => {
+    const id = await stari(1)
+    await potvrdi(id)
+    await expect(add({ subject: 'eng', attempt_id: KLJUC })).rejects.toThrow(/attempt_uidx/)
+    await expect(add({ subject: 'eng', attempt_id: KLJUC, verified: true }, 'service_role')).rejects.toThrow(/uidx/)
+    expect((await zapis(id)).pct).toBe(40)
+  })
+  it.each(['anon', 'authenticated'])('%s je ne može pozvati', async role => {
+    const id = await stari(1)
+    await expect(potvrdi(id, {}, role)).rejects.toThrow(/permission denied/)
   })
 })
 
