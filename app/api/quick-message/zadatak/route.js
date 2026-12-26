@@ -17,7 +17,7 @@ const fail = (status, code, error, headers) => json({ error, code }, status, hea
 
 const SEP = '[\\s()./_\\u2010-\\u2014-]{0,3}'
 // Hrvatski broj: mobilni 9x i 6–7 znamenki, ostali 7–8 znamenki, uz pozivni broj ili nulu.
-const PHONE = new RegExp(`(?<!\\d|\\d[.,])(?:(?:\\+|00)?385${SEP}0?${SEP}|\\(?0)(?:9(?:${SEP}\\d){7,8}|[1-7](?:${SEP}\\d){6,7})(?!\\d)`, 'g')
+const PHONE = new RegExp(`(?<!\\d|\\d[.,])(?:(?:\\+|00)?385${SEP}0?${SEP}|\\(?0\\)?)(?:9(?:${SEP}\\d){7,8}|[1-7](?:${SEP}\\d){6,7})(?!\\d)`, 'g')
 const FOREIGN = /(?<!\w)(?:\+|00[1-9])\d(?:[\s()./-]{0,3}\d){7,12}/g
 // Binarni zapis, decimalni broj, datum i niz pojedinačnih znamenki nisu telefonski brojevi.
 const NUMBER = /^[01\s]+$|^0\.\d+$|^\d{1,2}[./-]\s?\d{1,2}[./-]\s?\d{4}(?!\d)|^\d(?:\s\d)+$/
@@ -28,7 +28,7 @@ function withoutContacts(text) {
   return text
     .replace(/(?:https?:\/\/|www\.)\S+/gi, '[uklonjeno]')
     .replace(/[^\s@]+\s{0,2}(?:@|[([]at[)\]])\s{0,2}[^\s@]+?(?:\.|[([]dot[)\]])[a-z]{2,}/gi, '[uklonjeno]')
-    .replace(/\S+\sat\s(?:gmail|hotmail|outlook|yahoo|icloud|net|skole)\.[a-z]{2,}/gi, '[uklonjeno]')
+    .replace(/\S+\s{1,3}at\s{1,3}(?:live|proton|protonmail|gmail|hotmail|outlook|yahoo|icloud|net|skole)\.[a-z]{2,}/gi, '[uklonjeno]')
     .replace(/(?:(?:instagram|facebook|tiktok|snapchat|discord|linkedin|fb)\.(?:com|me|gg)|(?<!\w)(?:x\.com|t\.me|m\.me|wa\.me))\/\S+/gi, '[uklonjeno]')
     .replace(/(?<![\p{L}\p{N}_])(?:ig|insta|instagram|snap|snapchat|tiktok|discord)\s?:\s?\S+/giu, '[uklonjeno]')
     .replace(/(?<![\p{L}\p{N}_])@[\p{L}\p{N}_.]{2,}/gu, '[uklonjeno]')
