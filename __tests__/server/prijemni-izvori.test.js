@@ -38,13 +38,13 @@ afterAll(() => db?.close())
 describe('prijemni prema službenim izvorima', () => {
   it('svaki prikazani prag ima izvor', async () => {
     expect(await rows('select studij_id, godina from pragovi where prag is not null and source_url is null')).toEqual([])
-    expect((await rows('select id, prag_2025 from studiji_view order by id')).map(r => [r.id, r.prag_2025])).toEqual([
-      ['adu__dramaturgija', 717], ['adu__gluma', 704], ['adu__reziija', 533], ['afz__arhitektura', 643],
-      ['kif__kineziologija', 468], ['medri__dentalna', 652], ['medri__medicina', 622],
-      ['mef_zg__medicina', 654], ['sfzg__dentalna', 714], ['vef__vet', 504]])
+    expect((await rows('select id, prag_2025 from studiji_view order by id')).map(r => [r.id, Number(r.prag_2025)])).toEqual([
+      ['adu__dramaturgija', 716.9], ['adu__gluma', 703.6], ['adu__reziija', 533.2], ['afz__arhitektura', 642.7],
+      ['kif__kineziologija', 468.2], ['medri__dentalna', 651.5], ['medri__medicina', 621.9],
+      ['mef_zg__medicina', 654.3], ['sfzg__dentalna', 714], ['vef__vet', 503.6]])
   })
   it('ručno potvrđena vrijednost ostaje', async () => {
-    expect(await rows(`select prag from pragovi where studij_id = 'afz__arhitektura' and godina = 2024`)).toEqual([{ prag: 640 }])
+    expect(await rows(`select prag from pragovi where studij_id = 'afz__arhitektura' and godina = 2024`)).toEqual([{ prag: '640' }])
   })
   it('studiji izvan natječaja nisu u pogledu, a spremljeni cilj je arhiviran, ne obrisan', async () => {
     expect(await rows(`select studij_id, active, archived_reason from user_target_studiji order by studij_id`)).toEqual([
