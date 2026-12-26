@@ -15,6 +15,10 @@ it('plan bez tjedana nema postotak', async () => {
   await db.exec(`begin; insert into study_plans (user_id, is_active) values ('${BEZ_PLANA}', true)`)
   try { expect(await sazetak(RODITELJ, BEZ_PLANA)).toEqual({ has_plan: true, pct: null }) } finally { await db.exec('rollback') }
 })
+it('od dva aktivna plana vrijedi noviji, kao i na učenikovoj ploči', async () => {
+  await db.exec(`begin; insert into study_plans (user_id, is_active, created_at) values ('${DIJETE}', true, now() + interval '1 minute')`)
+  try { expect(await sazetak(RODITELJ)).toEqual({ has_plan: true, pct: null }) } finally { await db.exec('rollback') }
+})
 it('bez potvrđene veze nema sažetka', async () => {
   for (const uid of [STRANAC, NA_CEKANJU, DIJETE, null]) await expect(sazetak(uid), String(uid)).rejects.toThrow('PARENT_LINK_REQUIRED')
   await expect(sazetak(RODITELJ, STRANAC)).rejects.toThrow('PARENT_LINK_REQUIRED')
