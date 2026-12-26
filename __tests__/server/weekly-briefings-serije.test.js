@@ -12,8 +12,19 @@ const users = count => Array.from({ length: count }, (_, n) => ({
 }))
 
 // Lažni PostgREST: najviše 1000 redaka po odgovoru, kao u supabase/config.toml.
-function database({ profiles = [], briefings = [], error = null }) {
+let lease
+function database({ profiles = [], briefings = [], error = null, family = [], familyError = null }) {
+  lease = null
   mocks.admin.mockReturnValue({
+    rpc: async (name, args) => {
+      if (name === 'try_cron_lease') {
+        if (lease && lease !== args.p_holder) return { data: false, error: null }
+        lease = args.p_seconds ? args.p_holder : null
+        return { data: true, error: null }
+      }
+      if (familyError) return { data: null, error: familyError }
+      return { data: family.filter(u => !args.p_after || u > args.p_after).slice(0, 1000), error: null }
+    },
     from: table => {
       const rows = table === 'profiles' ? profiles : briefings
       const state = { after: null, key: null }
@@ -22,6 +33,7 @@ function database({ profiles = [], briefings = [], error = null }) {
         eq: () => query,
         order: key => { state.key = key; return query },
         limit: () => query,
+        in: async (_, ids) => ({ data: ids.map(user => ({ id: user, user_target_studiji: [{ studij_id: 'cilj', active: true }] })), error: null }),
         gt: (_, value) => { state.after = value; return query },
         then: (resolve, reject) => {
           const found = state.key
@@ -65,16 +77,33 @@ const run = async (url = 'https://test.hr/api/cron/medicinar/weekly-briefings') 
 }
 
 describe('weekly-briefings', () => {
-  it('obrađuje jednu seriju i nastavlja dok svi nisu gotovi, svakog jednom', async () => {
+  it('staje prije isteka funkcije i nastavlja dok svi nisu gotovi, svakog jednom', async () => {
     database({ profiles: users(23) })
-    respond = user => new Response('{}', { status: user === id(3) ? 503 : 200 })
+    respond = user => { vi.setSystemTime(Date.now() + 24_000); return new Response('{}', { status: user === id(3) ? 503 : 200 }) }
     const first = await run()
     expect(first.body).toEqual({ processed: 9, failed: 1, remaining: 13 })
-    expect(continued).toEqual(['https://test.hr/api/cron/medicinar/weekly-briefings?nastavak=0%3Au0009'])
+    expect(continued[0]).toMatch(/\?niz=[0-9a-f-]{36}&nastavak=0%3Au0009$/)
     await run(continued[0])
     expect((await run(continued[1])).body.remaining).toBe(0)
     expect(continued).toHaveLength(2)
     expect(generated).toEqual(users(23).map(u => u.id))
+  })
+  it('drugi istodobni poziv ne radi ništa, a nakon kraja posao je opet slobodan', async () => {
+    database({ profiles: users(3) })
+    const both = await Promise.all([run(), run()])
+    expect(both.map(r => r.body)).toContainEqual({ busy: true })
+    expect(generated).toHaveLength(3)
+    expect((await run()).body).not.toHaveProperty('busy')
+  })
+  it('čita sve obiteljske korisnike, a njihov kvar ne prikazuje kao uspjeh', async () => {
+    vi.stubEnv('PARENT_PORTAL_ENABLED', 'true')
+    vi.stubEnv('PARENT_LINKING_V2_ENABLED', 'true')
+    const family = Array.from({ length: 1200 }, (_, n) => 'f' + String(n).padStart(4, '0'))
+    database({ profiles: users(1), family, briefings: family.slice(0, 1195).map(user_id => ({ user_id })) })
+    expect((await run()).body).toMatchObject({ processed: 6, remaining: 0 })
+    generated.length = 0
+    database({ profiles: users(2), familyError: { message: 'x' } })
+    expect(await run()).toMatchObject({ status: 500, body: { processed: 2, incomplete: true } })
   })
   it('nakon prekida preskače korisnike koji pregled za ovaj tjedan već imaju', async () => {
     database({ profiles: users(5), briefings: [0, 1, 3].map(n => ({ user_id: id(n) })) })
@@ -83,14 +112,8 @@ describe('weekly-briefings', () => {
     expect(continued).toEqual([])
   })
   it('ne gubi korisnike iza granice od 1000 redaka', async () => {
-    database({ profiles: users(1205) })
-    expect((await run()).body.remaining).toBe(1195)
-  })
-  it('spori odgovori prekidaju seriju prije isteka funkcije', async () => {
-    database({ profiles: users(5) })
-    respond = () => { vi.setSystemTime(Date.now() + 26_000); return new Response('{}') }
-    expect((await run()).body).toMatchObject({ processed: 1, remaining: 4 })
-    expect(continued).toHaveLength(1)
+    database({ profiles: users(1205), briefings: users(1200).map(u => ({ user_id: u.id })) })
+    expect((await run()).body).toEqual({ processed: 5, failed: 0, remaining: 0 })
   })
   it.each([
     [503, { code: 'FEATURE_DISABLED' }],
