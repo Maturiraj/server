@@ -21,6 +21,7 @@ const links = () => rows(`
 // Po jedan redak u svakoj tablici povezanoj s korisnikom.
 const seed = u => `
   insert into ab_assignments (experiment_id, user_id, variant) values ('test', '${u}', 'a');
+  insert into account_deletion_codes (user_id, expires_at) values ('${u}', now());
   insert into activity_events (user_id, section) values ('${u}', 's');
   insert into ai_briefings (user_id, week_of, summary, priorities) values ('${u}', '2026-01-05', 's', '[]');
   insert into ai_rate_limit (user_id, route) values ('${u}', 'r');
@@ -160,7 +161,8 @@ describe('brisanje računa', () => {
 
 describe('prava', () => {
   it('poslužitelj čita svaku tablicu s podacima korisnika, a klijent ne zove čišćenje', async () => {
-    const admin = ['pragovi', 'pragovi_audit', 'pragovi_staging']
+    // Podaci o pragovima nisu osobni, a kod za brisanje čitaju samo funkcije.
+    const admin = ['pragovi', 'pragovi_audit', 'pragovi_staging', 'account_deletion_codes']
     const tables = [...new Set((await links()).map(l => l.tbl)), 'plan_weeks'].filter(t => !admin.includes(t))
     const denied = []
     await db.exec('set role service_role')
