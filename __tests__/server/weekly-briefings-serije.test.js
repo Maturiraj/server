@@ -27,9 +27,9 @@ function database({ profiles = [], briefings = [], error = null, family = [], fa
     },
     from: table => {
       const rows = table === 'profiles' ? profiles : briefings
-      const state = { after: null, key: null }
+      const state = { after: null, key: null, cols: '' }
       const query = {
-        select: () => query,
+        select: cols => { state.cols = cols; return query },
         eq: () => query,
         order: key => { state.key = key; return query },
         limit: () => query,
@@ -39,7 +39,9 @@ function database({ profiles = [], briefings = [], error = null, family = [], fa
           const found = state.key
             ? [...rows].sort((a, b) => (a[state.key] < b[state.key] ? -1 : 1)).filter(r => state.after === null || r[state.key] > state.after)
             : rows
-          return Promise.resolve({ data: error ? null : found.slice(0, 1000), error }).then(resolve, reject)
+          // Kao PostgREST: kolona koja nije zatražena ne stiže.
+          const page = found.slice(0, 1000).map(({ pro_expires_at, ...r }) => (state.cols.includes('pro_expires_at') ? { ...r, pro_expires_at } : r))
+          return Promise.resolve({ data: error ? null : page, error }).then(resolve, reject)
         },
       }
       return query
