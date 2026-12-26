@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server'
 
+// Čeka Edge funkciju koja preuzima cijeli popis.
+export const maxDuration = 300
+
 export async function GET(request) {
   // Vercel cron security — check header
   const authHeader = request.headers.get('authorization')
