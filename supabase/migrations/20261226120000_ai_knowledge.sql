@@ -89,11 +89,27 @@ revoke all on public.kb_sources, public.kb_task_shingles, public.kb_answers, pub
 grant select, insert, update on public.kb_sources to service_role;
 grant select on public.kb_answers, public.kb_answer_sources, public.kb_reports to service_role;
 
--- Popis nizova računa se ispočetka jednom po naredbi, pa zadatke treba uvoziti u serijama.
-create function public.kb_index_tasks() returns trigger
+-- Izmjene izvora idu jedna po jedna, inače bi se dva preračuna mogla međusobno blokirati.
+create function public.kb_lock_sources() returns trigger
 language plpgsql security definer set search_path = pg_catalog as $$
 begin
   perform pg_advisory_xact_lock(hashtext('kb_index_tasks'));
+  return null;
+end $$;
+create trigger trg_kb_sources_lock before insert or update on public.kb_sources
+  for each statement execute function public.kb_lock_sources();
+
+-- Popis nizova računa se ispočetka jednom po naredbi koja dira zadatke (nekoliko sekundi),
+-- pa sve zadatke treba uvesti jednom naredbom.
+create function public.kb_index_tasks() returns trigger
+language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  if tg_op = 'INSERT' then
+    if not exists (select 1 from new_rows n where n.kind = 'zadatak') then return null; end if;
+  elsif not exists (select 1 from new_rows n join old_rows o using (id)
+      where (n.kind, n.active, n.question_key) is distinct from (o.kind, o.active, o.question_key)
+        and 'zadatak' in (n.kind, o.kind)) then return null;
+  end if;
   delete from public.kb_task_shingles;
   insert into public.kb_task_shingles (shingle, source_id, weight)
   with found as materialized (
@@ -107,9 +123,9 @@ begin
   return null;
 end $$;
 create trigger trg_kb_sources_index_insert after insert on public.kb_sources
-  for each statement execute function public.kb_index_tasks();
-create trigger trg_kb_sources_index_update after update of question_key, active, kind on public.kb_sources
-  for each statement execute function public.kb_index_tasks();
+  referencing new table as new_rows for each statement execute function public.kb_index_tasks();
+create trigger trg_kb_sources_index_update after update on public.kb_sources
+  referencing old table as old_rows new table as new_rows for each statement execute function public.kb_index_tasks();
 
 -- Promijenjen ili ugašen izvor odmah povlači odgovore koji se na njega oslanjaju.
 create function public.kb_expire_answers() returns trigger
@@ -175,8 +191,8 @@ language sql stable security definer set search_path = pg_catalog as $$
   select exists (select 1 from tasks t where not t.unlocked
     -- Isti ili gotovo isti zadatak iz ispita koji je učenik predao objašnjava to podudaranje.
     and not exists (select 1 from tasks u where u.unlocked and u.score >= t.score - 1e-9
-      and 2 * (select count(*) from hits a join hits b using (shingle) where a.source_id = t.id and b.source_id = u.id)
-        >= (select count(*) from hits a where a.source_id = t.id)))
+      and 10 * (select count(*) from hits a join hits b using (shingle) where a.source_id = t.id and b.source_id = u.id)
+        >= 9 * (select count(*) from hits a where a.source_id = t.id)))
 $$;
 
 create function public.kb_get_answer(p_subject text, p_question_key text)
@@ -254,7 +270,7 @@ begin
   return found;
 end $$;
 
-revoke all on function public.kb_expire_answers(), public.kb_index_tasks(), public.kb_task_unlocked(uuid, text, text, text),
+revoke all on function public.kb_expire_answers(), public.kb_index_tasks(), public.kb_lock_sources(), public.kb_task_unlocked(uuid, text, text, text),
   public.kb_get_task(uuid, text), public.kb_mentions_locked_task(uuid, text[]), public.kb_get_answer(text, text),
   public.kb_search(uuid, text, text, integer),
   public.kb_save_answer(text, text, text, text, text, text, text, boolean, text, jsonb),

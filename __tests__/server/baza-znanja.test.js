@@ -117,6 +117,25 @@ it('predan zadatak ne zaključava se zbog istog ili gotovo istog iz drugog ispit
   await attempt()
   expect(await mentions(KLJUC)).toBe(false)
   expect(await mentions(KLJUC, 'kolik je obujam stosc s polumjer 3 i visin 4')).toBe(true)
+  // Sličan zadatak s drugim brojevima ostaje zaključan i kad je uz njega zalijepljen predani.
+  await source({ id: 'mat:2025_ljeto_A:12', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '12', question_key: 'nacrtajt graf funkcij f x 48 x 24 x u koordinatn sustav' })
+  await source({ id: 'mat:2024_ljeto_A:5', kind: 'zadatak', exam_key: '2024_ljeto_A', question_id: '5', question_key: 'nacrtajt graf funkcij f x 7 x 9 u koordinatn sustav' })
+  expect(await mentions('nacrtajt graf funkcij f x 48 x 24 x u koordinatn sustav')).toBe(false)
+  expect(await mentions('nacrtajt graf funkcij f x 48 x 24 x u koordinatn sustav', 'nacrtajt graf funkcij f x 7 x 9 u koordinatn sustav')).toBe(true)
+})
+
+it('popis nizova prati izmjene zadataka, a gradivo ga ne pokreće', async () => {
+  await task()
+  const count = async () => (await rows('select count(*)::int as n from kb_task_shingles'))[0].n
+  expect(await count()).toBe(6)
+  await rows('delete from kb_task_shingles')
+  await source()
+  await srv(`update kb_sources set title = 'Drugi naslov'`)
+  expect(await count()).toBe(0)
+  await srv(`update kb_sources set question_key = 'kolik iznos zbroj prvih pet clanov' where kind = 'zadatak'`)
+  expect(await count()).toBe(4)
+  await srv(`update kb_sources set active = false where kind = 'zadatak'`)
+  expect(await count()).toBe(0)
 })
 
 it('u vježbi se otključava samo odgovoreni zadatak', async () => {
