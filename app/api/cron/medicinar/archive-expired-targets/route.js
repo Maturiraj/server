@@ -13,6 +13,10 @@ export async function GET(request) {
 
   const supabase = createAdminClient()
 
+  // Dnevni termin briše i istekle prijave zadataka i kvarove; neuspjeh ne zaustavlja arhiviranje.
+  const { error: purgeErr } = await supabase.rpc('purge_expired_reports')
+  if (purgeErr) console.error('[archive-expired-targets] brisanje isteklih prijava:', purgeErr.code)
+
   // Find all active targets whose exam date was > 30 days ago
   // JOIN studiji to get ispit_iso
   const { data: expired, error: fetchErr } = await supabase
@@ -27,24 +31,31 @@ export async function GET(request) {
     return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
   }
 
+  // Dnevni termin vraća i istekle rezervacije AI potrošnje; neuspjeh ne zaustavlja arhiviranje.
+  const { error: usageErr } = await supabase.rpc('ai_usage_expire')
+  if (usageErr) console.error('[archive-expired-targets] rezervacije:', usageErr.code)
+
   if (!expired?.length) {
     return NextResponse.json({ archived: 0, message: 'Nothing to archive' })
   }
 
   const ids = expired.map(r => r.id)
 
-  const { error: updateErr } = await supabase
-    .from('user_target_studiji')
-    .update({
-      active: false,
-      archived_at: new Date().toISOString(),
-      archived_reason: 'exam_expired',
-    })
-    .in('id', ids)
+  // Skupine drže URL PostgREST upita kratkim.
+  for (let n = 0; n < ids.length; n += 100) {
+    const { error: updateErr } = await supabase
+      .from('user_target_studiji')
+      .update({
+        active: false,
+        archived_at: new Date().toISOString(),
+        archived_reason: 'exam_expired',
+      })
+      .in('id', ids.slice(n, n + 100))
 
-  if (updateErr) {
-    console.error('[archive-expired-targets] update error:', updateErr)
-    return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
+    if (updateErr) {
+      console.error('[archive-expired-targets] update error:', updateErr)
+      return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
+    }
   }
 
   console.log(`[archive-expired-targets] archived ${ids.length} targets`)

@@ -6,6 +6,7 @@
  * Potrebno: SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY u .env.local
  */
 
+import { parseThreshold } from '../../supabase/functions/scrape-azvo/diff'
 import { createClient } from '@supabase/supabase-js'
 import { config } from 'dotenv'
 import { scrapeFetch, sleep, RATE_LIMIT_MS } from './http'
@@ -89,7 +90,7 @@ async function backfillGodina(
     if (existing) { skipped++; continue }
 
     if (DRY_RUN) {
-      console.log(`    [DRY] INSERT pragovi studij_id=${studijId} godina=${godina} prag=${r.bodovi_min ?? null}`)
+      console.log(`    [DRY] INSERT pragovi studij_id=${studijId} godina=${godina} prag=${parseThreshold(r.bodovi_min)}`)
       inserted++
       continue
     }
@@ -97,7 +98,7 @@ async function backfillGodina(
     const { error } = await supabase.from('pragovi').insert({
       studij_id: studijId,
       godina,
-      prag: r.bodovi_min ?? null,
+      prag: parseThreshold(r.bodovi_min),
       prijavljenih: r.prijavljenih ?? null,
       upisanih: r.upisanih ?? null,
       last_verified_by: 'backfill_script',

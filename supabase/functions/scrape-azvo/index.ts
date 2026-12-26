@@ -12,6 +12,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import * as Sentry from 'npm:@sentry/deno'
+import { diffFromQuery, parseThreshold } from './diff.ts'
 
 // Initialise Sentry — set SENTRY_DSN in Supabase secrets:
 //   supabase secrets set SENTRY_DSN=https://xxx@oXXX.ingest.sentry.io/YYY
@@ -123,7 +124,7 @@ async function fetchAzvoRows(godina: number): Promise<ScrapedRow[]> {
       studij_naziv: r.studij as string,
       fakultet_hint: r.fakultet as string,
       godina,
-      prag: (r.bodovi_min as number | undefined) ?? null,
+      prag: parseThreshold(r.bodovi_min),
       prijavljenih: (r.prijavljenih as number | undefined) ?? null,
       upisanih: (r.upisanih as number | undefined) ?? null,
       raw_payload: r,
@@ -139,21 +140,14 @@ async function computeDiff(
 ): Promise<DiffResult> {
   if (!studijId) return { status: 'unmatched' }
 
-  const { data: existing } = await supabase
+  const existing = await supabase
     .from('pragovi')
     .select('prag, prijavljenih, upisanih')
     .eq('studij_id', studijId)
     .eq('godina', row.godina)
     .maybeSingle()
 
-  if (!existing) return { status: 'new' }
-
-  const delta: Record<string, { old: unknown; new: unknown }> = {}
-  if (existing.prag !== row.prag) delta.prag = { old: existing.prag, new: row.prag }
-  if (existing.prijavljenih !== row.prijavljenih) delta.prijavljenih = { old: existing.prijavljenih, new: row.prijavljenih }
-  if (existing.upisanih !== row.upisanih) delta.upisanih = { old: existing.upisanih, new: row.upisanih }
-
-  return Object.keys(delta).length > 0 ? { status: 'changed', delta } : { status: 'unchanged' }
+  return diffFromQuery(existing, row)
 }
 
 // ─── Handler ──────────────────────────────────────────────────────────────────
