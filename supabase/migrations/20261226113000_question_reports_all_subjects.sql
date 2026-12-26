@@ -32,7 +32,7 @@ begin
   -- Redom, da istodobni zahtjevi ne prođu dnevnu granicu.
   perform pg_advisory_xact_lock(hashtext('question_reports'));
   if (select count(*) from public.game_question_reports r
-       where r.source <> 'igra' and r.created_at >= date_trunc('day', now())) >= 500 then
+       where r.source <> 'igra' and r.created_at >= date_trunc('day', now())) >= 2000 then
     return 'limited';
   end if;
 

@@ -6,9 +6,19 @@ create table maturiraj_admin.error_group (
   fingerprint text primary key,
   origin      text not null check (origin in ('preglednik', 'posluzitelj')),
   route       text not null check (route ~ '^/[][a-zA-Z0-9./-]{0,159}$'),
-  name        text not null check (name ~ '^[A-Za-z]{1,40}$'),
-  message     text not null check (length(message) <= 160 and message !~ '[@?]|https?:|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+'),
-  location    text not null check (location ~ '^([][A-Za-z0-9_.~-]{1,75}[.](js|mjs|jsx|ts|tsx):[0-9]{1,7}:[0-9]{1,7})?$'),
+  name        text not null check (name in (
+    'Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError', 'URIError', 'AggregateError',
+    'AbortError', 'TimeoutError', 'NetworkError', 'NotAllowedError', 'NotFoundError', 'NotSupportedError',
+    'InvalidStateError', 'SecurityError', 'QuotaExceededError', 'ChunkLoadError', 'PostgrestError',
+    'AuthApiError', 'AuthError', 'AuthSessionMissingError')),
+  message     text not null check (message in ('',
+    'Cannot read properties of undefined', 'Cannot read properties of null', 'is not a function',
+    'is not a constructor', 'is not iterable', 'is not defined', 'Hydration failed', 'Loading chunk failed',
+    'Failed to fetch', 'is not valid JSON', 'Maximum call stack', 'exceeded the quota', 'Invalid time value',
+    'timed out')
+    or message ~ '^Minified React error #[0-9]{1,3}$|^kod (PGRST[0-9]{3}|[0-9][0-9A-Z]{4}|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE|ENOENT)$'),
+  location    text not null check (location ~ '^([][A-Za-z0-9_.~-]{1,75}[.](js|mjs|jsx|ts|tsx):[0-9]{1,7}:[0-9]{1,7})?$'
+    and location !~ '[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+'),
   count       integer not null check (count > 0),
   first_seen  timestamptz not null default now(),
   last_seen   timestamptz not null default now()
@@ -33,7 +43,7 @@ begin
 
   perform pg_advisory_xact_lock(hashtext('error_group'));
   if (select count(*) from maturiraj_admin.error_group g
-       where g.origin = p_origin and g.first_seen > now() - interval '1 day') >= 100 then
+       where g.origin = p_origin and g.first_seen > now() - interval '1 day') >= 1000 then
     return false;
   end if;
   insert into maturiraj_admin.error_group as g (fingerprint, origin, route, name, message, location, count)

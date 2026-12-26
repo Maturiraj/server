@@ -25,17 +25,21 @@ export async function readSmallJson(request, max) {
 }
 
 const HOUR = 3600_000
-const SLOTS = 20 // zahtjeva na sat; cijeli razred može dijeliti jednu mrežu
 const PROBES = 4
 
-/** Do 20 prolaza na sat. Isprobava četiri slučajna mjesta, pa ni odbijen zahtjev ne opterećuje bazu. */
-export async function hourlyLimited(key, name) {
+/** Isprobava četiri slučajna mjesta, pa ni odbijen zahtjev ne opterećuje bazu. Granica je zato približna. */
+async function full(key, name, slots, windowMs) {
   const tried = new Set()
   while (tried.size < PROBES) {
-    const slot = Math.floor(Math.random() * SLOTS)
+    const slot = Math.floor(Math.random() * slots)
     if (tried.has(slot)) continue
     tried.add(slot)
-    if (!(await checkRateLimitByKey(key, `${name}:${slot}`, HOUR)).limited) return false
+    if (!(await checkRateLimitByKey(key, `${name}:${slot}`, windowMs)).limited) return false
   }
   return true
+}
+
+/** Je li potrošena satna ili dnevna granica za račun ili mrežu. */
+export async function overLimit(key, name, { hour, day }) {
+  return await full(key, `${name}:sat`, hour, HOUR) || await full(key, `${name}:dan`, day, 24 * HOUR)
 }

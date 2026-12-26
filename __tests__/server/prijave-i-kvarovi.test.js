@@ -54,8 +54,9 @@ describe('POST /api/quick-message/zadatak', () => {
   it.each([
     ['ana@primjer.hr', 'Javi mi na [uklonjeno] hvala'], ['091 234 5678', 'Javi mi na [uklonjeno] hvala'],
     ...['+385 91/234-5678', '091.234.5678', '(091) 234 5678', '091 / 234 5678', '091 - 234 - 5678', '+385 (0)91 234 5678', '385912345678', '01 234 5678', '+43 660 1234567',
-      'ivan @ gmail.com', 'ivan(at)gmail.com', '@marko.h', 'instagram.com/marko.h', 't.me/marko'].map(v => [v, 'Javi mi na [uklonjeno] hvala']),
-    ...['01/02/2026', '00101101', '01011010', '0123456789', '0,1234567', '12.3456789'].map(v => [v, `Javi mi na ${v} hvala`]),
+      '091–234–5678', '091_234_5678', 'ivan @ gmail.com', 'ivan(at)gmail.com', 'ivan at gmail.com', 'ivan(at)gmail(dot)com', '@šime99', 'ig: marko.h', 'x.com/marko', 'm.me/marko', '@marko.h', 'instagram.com/marko.h', 't.me/marko'].map(v => [v, 'Javi mi na [uklonjeno] hvala']),
+    ['tel.0912345678', 'Javi mi na tel.[uklonjeno] hvala'],
+    ...['01/02/2026', '00101101', '01011010', '0123456789', '0,1234567', '12.3456789', '0.3333333', '01.02.2026. 5', '0 1 2 3 4 5 6 7', '0011010110110101', 'max.com/2', 'zbroj: 5'].map(v => [v, `Javi mi na ${v} hvala`]),
     ['https://x.hr/a?b=1', 'Javi mi na [uklonjeno] hvala'],
     ['2025. i 0,125 ili 1 000 000', 'Javi mi na 2025. i 0,125 ili 1 000 000 hvala'],
   ])('kontakt %s u poruci', async (value, expected) => {
@@ -80,6 +81,16 @@ describe('POST /api/quick-message/zadatak', () => {
     expect(res.headers.get('retry-after')).toBe('600')
     expect(new Set(mocks.limit.mock.calls.map(c => c[1])).size).toBe(4)
     expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+  it('uz satnu vrijedi i dnevna granica, a mreža ima više mjesta od računa', async () => {
+    mocks.limit.mockImplementation(async (_, route) => ({ limited: route.includes(':dan:') }))
+    expect((await prijavi(post(good))).status).toBe(429)
+    expect(new Set(mocks.limit.mock.calls.map(c => c[2]))).toEqual(new Set([3600_000, 86400_000]))
+  })
+  it('nulti znak i prepolovljen emoji ne ruše spremanje', async () => {
+    await prijavi(post({ ...good, poruka: 'a@b.hr\0' + 'x'.repeat(289) + '😀😀' }))
+    const { p_details } = mocks.rpc.mock.calls[0][1]
+    expect(p_details.isWellFormed() && !p_details.includes('\0') && p_details.length <= 300).toBe(true)
   })
   it('dnevna granica i kvar baze imaju svoj odgovor', async () => {
     mocks.rpc.mockReturnValueOnce(rpcResult({ data: 'limited', error: null }))
@@ -126,7 +137,7 @@ describe('opis kvara', () => {
     expect(describeError(err('x', { stack: 'Error: ana@x.hr\n at f (https://maturiraj.hr/_next/static/chunks/4bd1b696-abc.js:1:234)' }), '/a').location).toBe('4bd1b696-abc.js:1:234')
     expect(describeError(err('x', { stack: 'Error\n at a (/x/node_modules/next/dist/app-route-turbo.runtime.prod.js:5:9)\n at b (.next/server/chunks/[root-of-the-server]__1v._.js:1:62)' }), '/a').location).toBe('[root-of-the-server]__1v._.js:1:62')
     expect(cleanReport({ route: '/a', location: 'a.js?x=1:1:1' }).location).toBe('')
-    expect(cleanReport({ route: '/marko-horvat', name: 'HorvatError', message: 'Marko.Horvat is not defined', location: '192.168.1.20:1:1' }))
+    expect(cleanReport({ route: '/marko-horvat', name: 'HorvatError', message: 'Marko.Horvat is not defined', location: '192.168.1.20.js:1:1' }))
       .toEqual({ route: '/[x]', name: 'Error', message: 'is not defined', location: '' })
   })
   it('proširenja preglednika i šum se preskaču', () => {
@@ -176,7 +187,7 @@ describe('baza', () => {
     return as('service_role', 'select public.submit_question_report($1, $2, $3, $4, $5) r', [r.s, r.src, r.q, r.reason, r.d]).then(x => x[0].r)
   }
   const record = (over = {}) => {
-    const r = { o: 'preglednik', route: '/discere/[x]', n: 'TypeError', m: 'x is not defined', l: 'a.js:1:2', c: 1, ...over }
+    const r = { o: 'preglednik', route: '/discere/[x]', n: 'TypeError', m: 'is not defined', l: 'a.js:1:2', c: 1, ...over }
     return as('service_role', 'select public.record_error_group($1, $2, $3, $4, $5, $6) r', [r.o, r.route, r.n, r.m, r.l, r.c]).then(x => x[0].r)
   }
   const groups = () => rows('select route, message, location, count from maturiraj_admin.error_group order by first_seen, fingerprint')
@@ -225,29 +236,41 @@ describe('baza', () => {
     await as('service_role', 'select public.purge_expired_reports()')
     expect((await rows(`select question_id from game_question_reports where question_id in ('star', 'rijesen', 'otvoren')`))).toEqual([{ question_id: 'otvoren' }])
     // Prijave iz igre idu svojim putem i ne smiju potrošiti granicu ostalih.
-    await db.exec(`insert into game_question_reports (question_id, reason) select 'q' || g, 'other' from generate_series(1, 500) g`)
+    await db.exec(`insert into game_question_reports (question_id, reason) select 'q' || g, 'other' from generate_series(1, 2000) g`)
     expect(await submit()).toBe('ok')
-    await db.exec(`insert into game_question_reports (question_id, reason, source, created_at) select 'q' || g, 'other', 'ispit', date_trunc('day', now()) from generate_series(1, 499) g`)
+    await db.exec(`insert into game_question_reports (question_id, reason, source, created_at) select 'q' || g, 'other', 'ispit', date_trunc('day', now()) from generate_series(1, 1999) g`)
     expect(await submit()).toBe('limited')
   })
   it('prima mjesto u kodu poslužitelja', async () => {
     expect(await record({ l: '[root-of-the-server]__1v._.js:1:62' })).toBe(true)
   })
+  it('baza prima sve poruke i vrste koje kod može poslati', async () => {
+    const poruke = ["Cannot read properties of undefined (reading 'a')", 'null is not an object', 'a is not a function', 'a is not a constructor', 'a is not iterable', 'a is not defined',
+      'Minified React error #418;', 'Hydration failed', 'Loading chunk 1', 'Failed to fetch', 'Unexpected token', 'Maximum call stack', 'exceeded the quota', 'Invalid time value', 'timeout']
+    for (const m of poruke) {
+      const opis = describeError({ message: m }, '/')
+      expect(opis.message, m).not.toBe('')
+      expect(await record({ m: opis.message, n: opis.name }), m).toBe(true)
+    }
+    for (const code of ['PGRST202', '42P01', '23505', 'ECONNREFUSED']) expect(await record({ m: describeError({ code }, '/').message })).toBe(true)
+    const vrste = readFileSync('lib/analytics/errorReport.js', 'utf8').match(/NAMES = new Set\(\[([\s\S]*?)\]/)[1].match(/\w+/g)
+    for (const n of vrste) expect(await record({ n }), n).toBe(true)
+  })
   it('istu grešku zbraja, a drugo mjesto u kodu je drugi kvar', async () => {
     await record(); await record({ c: 4 }); await record({ l: 'b.js:9:9' })
     expect((await groups()).map(g => g.count).sort()).toEqual([1, 5])
   })
-  it.each([{ m: 'ana@x.hr' }, { m: 'a?b=1' }, { m: '203.0.113.7' }, { route: '/a?b' }, { route: '/ana@x' }, { l: 'https://x' }, { l: '192.168.1.20:1:1' }, { n: 'a b' }, { o: 'x' }])('baza odbija %j', async over => {
+  it.each([{ m: 'ana@x.hr' }, { m: 'a?b=1' }, { m: '203.0.113.7' }, { m: 'Marko Horvat' }, { m: 'kod EMARKO' }, { n: 'MarkoError' }, { l: '192.168.1.20.js:1:1' }, { route: '/a?b' }, { route: '/ana@x' }, { l: 'https://x' }, { l: '192.168.1.20:1:1' }, { n: 'a b' }, { o: 'x' }])('baza odbija %j', async over => {
     await expect(record(over)).rejects.toThrow(/check constraint/)
   })
-  it('najviše 100 novih vrsta dnevno, postojeće se i dalje broje, staro se briše', async () => {
+  it('najviše 1000 novih vrsta dnevno, postojeće se i dalje broje, staro se briše', async () => {
     await db.exec(`insert into maturiraj_admin.error_group (fingerprint, origin, route, name, message, location, count, first_seen, last_seen) values ('star', 'preglednik', '/', 'Error', '', '', 1, now() - interval '40 days', now() - interval '31 days');
       insert into maturiraj_admin.operational_event values ('k', 'home', 'client_error', null, now() - interval '92 days')`)
     await as('service_role', 'select public.purge_expired_reports()')
     expect(await record()).toBe(true)
     expect(await rows(`select 1 from maturiraj_admin.error_group where fingerprint = 'star' union all select 1 from maturiraj_admin.operational_event`)).toEqual([])
-    await db.exec(`insert into maturiraj_admin.error_group (fingerprint, origin, route, name, message, location, count) select 'g' || g, 'preglednik', '/', 'Error', '', '', 1 from generate_series(1, 99) g`)
-    expect(await record({ m: 'y is not defined' })).toBe(false)
+    await db.exec(`insert into maturiraj_admin.error_group (fingerprint, origin, route, name, message, location, count) select 'g' || g, 'preglednik', '/', 'Error', '', '', 1 from generate_series(1, 999) g`)
+    expect(await record({ m: 'is not iterable' })).toBe(false)
     expect(await record()).toBe(true)
     expect(await record({ o: 'posluzitelj' })).toBe(true)
   })
