@@ -40,7 +40,7 @@ describe('čitanje studija nakon zatvaranja', () => {
       await expect(as(db, role, q), q).rejects.toThrow(/permission denied/)
     }
     expect(await as(db, 'service_role', 'select * from studiji_view order by id')).toEqual(before.view)
-    expect(await as(db, 'service_role', `insert into pragovi (studij_id, godina, prag) values ('mef_zg__medicina', 2020, 1) returning prag`)).toEqual([{ prag: 1 }])
+    expect(await as(db, 'service_role', `insert into pragovi (studij_id, godina, prag) values ('mef_zg__medicina', 2020, 1) returning prag`)).toEqual([{ prag: '1' }])
     expect((await as(db, 'service_role', 'select opis, gradivo from studiji')).length).toBeGreaterThan(5)
   })
   it('kasnije vraćeno pravo na pogled ili tablicu ne otkriva pragove', async () => {
@@ -55,6 +55,6 @@ describe('čitanje studija nakon zatvaranja', () => {
       set test.uid = '${ADMIN}'`)
     const [{ id }] = (await db.query(`insert into pragovi_staging (run_id, studij_id, studij_naziv, godina, prag, source, diff_status) values (gen_random_uuid(), 'mef_zg__medicina', 'Medicina', 2026, 700, 'test', 'new') returning id`)).rows
     expect(await as(db, 'authenticated', 'select apply_staging_row($1) r', [id])).toMatchObject([{ r: { success: true } }])
-    expect(await as(db, 'service_role', `select prag from pragovi where godina = 2026`)).toEqual([{ prag: 700 }])
+    expect(await as(db, 'service_role', `select prag from pragovi where godina = 2026`)).toEqual([{ prag: '700' }])
   })
 })
