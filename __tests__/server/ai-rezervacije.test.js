@@ -57,7 +57,7 @@ describe('istekle rezervacije', () => {
     expect(await month()).toEqual({ s: 28, r: 0 })
   })
   it('zbraja zasebno po korisniku i mjesecu', async () => {
-    await reserve(1, 10); await reserve(2, 15); await reserve(3, 20, LUKA); await reserve(4, 25, ANA, '2026-11-01'); await reserve(5, 7, LUKA)
+    await reserve(1, 10); await reserve(2, 15); await reserve(3, 20, LUKA); await reserve(4, 26, ANA, '2026-11-01'); await reserve(5, 7, LUKA)
     for (const n of [1, 2, 3, 4]) await age(n, '2 hours')
     expect(await expire()).toBe(4)
     expect([await month(), await month(ANA, '2026-11-01'), await month(LUKA)]).toEqual([{ s: 0, r: 0 }, { s: 0, r: 0 }, { s: 0, r: 7 }])

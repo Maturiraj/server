@@ -20,6 +20,7 @@ begin
   with open as (
     select r.request_id from public.ai_usage_reservations r
     where r.state = 'reserved' and r.expires_at < now() - interval '1 hour'
+    -- Nužno: bez zaključavanja istodobni ishod i istek dvaput umanje isti iznos.
     for update skip locked
   ), expired as (
     update public.ai_usage_reservations r set state = 'expired' from open o where r.request_id = o.request_id
