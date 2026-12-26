@@ -56,7 +56,7 @@ describe('POST /api/quick-message/zadatak', () => {
     ...['+385 91/234-5678', '091.234.5678', '(091) 234 5678', '091 / 234 5678', '091 - 234 - 5678', '+385 (0)91 234 5678', '385912345678', '01 234 5678', '+43 660 1234567',
       '091–234–5678', '091_234_5678', 'ivan @ gmail.com', 'ivan(at)gmail.com', 'ivan at gmail.com', 'ivan(at)gmail(dot)com', '@šime99', 'ig: marko.h', 'x.com/marko', 'm.me/marko', '@marko.h', 'instagram.com/marko.h', 't.me/marko'].map(v => [v, 'Javi mi na [uklonjeno] hvala']),
     ['tel.0912345678', 'Javi mi na tel.[uklonjeno] hvala'],
-    ...['01/02/2026', '00101101', '01011010', '0123456789', '0,1234567', '12.3456789', '0.3333333', '01.02.2026. 5', '0 1 2 3 4 5 6 7', '0011010110110101', 'max.com/2', 'zbroj: 5'].map(v => [v, `Javi mi na ${v} hvala`]),
+    ...['01/02/2026', '00101101', '01011010', '0123456789', '0,1234567', '12.3456789', '0.3333333', '01.02.2026. 5', '0 1 2 3 4 5 6 7', '0011010110110101', 'max.com/2', 'zbroj: 5', '0.5 1.5 2.5 3.5', '0 20 40 60 80 100', '0 1/2 3/4 5/6 7/8', 'good at maths.She is'].map(v => [v, `Javi mi na ${v} hvala`]),
     ['https://x.hr/a?b=1', 'Javi mi na [uklonjeno] hvala'],
     ['2025. i 0,125 ili 1 000 000', 'Javi mi na 2025. i 0,125 ili 1 000 000 hvala'],
   ])('kontakt %s u poruci', async (value, expected) => {
