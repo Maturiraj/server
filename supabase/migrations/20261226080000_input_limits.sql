@@ -130,7 +130,8 @@ begin
   insert into public.push_subscriptions as s (session_id, endpoint, p256dh, auth_key, studij_ids, platform, user_agent, active)
   values (p_session_id, p_endpoint, p_p256dh, p_auth_key, v_studiji, p_platform, left(p_user_agent, 512), true)
   on conflict (endpoint) do update
-    set session_id = excluded.session_id, studij_ids = excluded.studij_ids, platform = excluded.platform,
+    -- Odjavljeni preglednik pripada gostu, a ne računu koji ga je ranije koristio.
+    set user_id = null, session_id = excluded.session_id, studij_ids = excluded.studij_ids, platform = excluded.platform,
         user_agent = excluded.user_agent, active = true, failed_count = 0, failed_since = null, last_failed_on = null
     where s.p256dh = excluded.p256dh and s.auth_key = excluded.auth_key;
   return case when found then 'ok' else 'refused' end;

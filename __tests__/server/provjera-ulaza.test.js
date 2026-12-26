@@ -48,7 +48,7 @@ describe('pretplata na obavijesti', () => {
     'http://fcm.googleapis.com/a', 'https://example.com/a', 'https://127.0.0.1/a', 'https://localhost/a', 'https://fcm.googleapis.com.example.com/a',
     'https://xfcm.googleapis.com/a', 'https://evilpush.apple.com/a', 'https://notify.windows.com/a', 'https://fcm.googleapis.com:8443/a',
     'https://u:p@fcm.googleapis.com/a', 'https://fcm.googleapis.com/', 'https://FCM.googleapis.com/a', ' https://fcm.googleapis.com/a',
-    'https://fcm.googleapis.com/a#b', 'https://fcm.googleapis.com\\@example.com/a', 'https://fcm.googleapis.com/a b', 'https://fcm.googleapis.com/a\n',
+    'https://fcm.googleapis.com/a#b', 'https://fcm.googleapis.com/a#', 'https://fcm.googleapis.com\\@example.com/a', 'https://fcm.googleapis.com/a b', 'https://fcm.googleapis.com/a\n',
     'https://fcm.googleapis.com/a/../b', 'https://fcm.googleapis.com/..', 'https://fcm.googleapis.com/?x=1', 'https://fcm.googleapis.com/a?x="', 'https://fcm.googleapis.com/a?x=<', `https://fcm.googleapis.com/${'a'.repeat(1100)}`, '',
   ]
   it.each([...accepted.map(a => [a, true]), ...refused.map(a => [a, false])])('kod i baza jednako ocjenjuju %j → %s', async (endpoint, ok) => {
@@ -109,6 +109,12 @@ describe('pretplata gosta', () => {
     expect(await saved()).toMatchObject([{ session_id: 'g1', studij_ids: ['m'], active: false }])
     expect(await save({ sid: 'g4', studiji: ['n', 'm', 'n'] })).toBe('ok')
     expect(await saved()).toEqual([{ session_id: 'g4', p256dh, studij_ids: ['m', 'n'], active: true, ua: 512 }])
+  })
+  it('uređaj odjavljenog korisnika prelazi gostu', async () => {
+    await add()
+    expect(await save()).toBe('ok')
+    expect(await rows('select user_id, session_id from push_subscriptions where endpoint = $1', [good])).toEqual([{ user_id: null, session_id: 'g1' }])
+    expect(await as('authenticated', 'select 1 from push_subscriptions')).toEqual([])
   })
   it('odbija nepostojeći studij, neispravan ulaz i klijentski poziv', async () => {
     expect(await save({ studiji: ['m', 'x'] })).toBe('unknown_studij')

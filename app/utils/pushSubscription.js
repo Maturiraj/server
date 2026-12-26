@@ -14,7 +14,7 @@ export function validEndpoint(endpoint) {
   let url
   try { url = new URL(endpoint) } catch { return false }
   return url.href === endpoint && url.protocol === 'https:' && !url.port && !url.username && !url.password
-    && !url.hash && url.pathname.length > 1 && SERVICES.some(s => s.test(url.hostname))
+    && !endpoint.includes('#') && url.pathname.length > 1 && SERVICES.some(s => s.test(url.hostname))
 }
 
 const bytes = (value, length) =>
