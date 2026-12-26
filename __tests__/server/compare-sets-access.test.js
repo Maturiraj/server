@@ -33,7 +33,8 @@ describe('prava za spremljene usporedbe', () => {
     await migrate()
     await migrate()
     expect(await as('authenticated', 'select name from user_compare_sets')).toEqual([{ name: 'Moje' }])
-    expect(await as('authenticated', 'delete from user_compare_sets returning name')).toEqual([{ name: 'Moje' }])
+    // Bez returning: inače bi politika čitanja sakrila pogrešnu politiku brisanja.
+    await as('authenticated', 'delete from user_compare_sets')
     expect((await db.query('select name from user_compare_sets')).rows).toEqual([{ name: 'Tuđe' }])
   })
   it('sprema i mijenja samo poslužitelj', async () => {
@@ -44,6 +45,14 @@ describe('prava za spremljene usporedbe', () => {
     await expect(as('authenticated', `update user_compare_sets set name = 'x'`)).rejects.toThrow(/permission denied/)
     expect(await insert('service_role')).toEqual([{ user_id: ME }])
     expect(await as('service_role', `update user_compare_sets set name = 'Izmjena' where name = 'Tuđe' returning name`)).toEqual([{ name: 'Izmjena' }])
+  })
+  it('uloge imaju točno potrebna prava, i kad ih baza ne daje sama', async () => {
+    await db.exec('revoke all on user_compare_sets from service_role; grant insert (name), update (name) on user_compare_sets to authenticated')
+    await migrate()
+    const { rows } = await db.query(`select r, string_agg(p, ',' order by p) p from unnest(array['anon', 'authenticated', 'service_role']) r,
+      unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p where has_table_privilege(r, 'user_compare_sets', p) group by r order by r`)
+    expect(rows).toEqual([{ r: 'authenticated', p: 'DELETE,SELECT' }, { r: 'service_role', p: 'DELETE,INSERT,SELECT,UPDATE' }])
+    expect((await db.query(`select has_any_column_privilege('authenticated', 'user_compare_sets', 'INSERT, UPDATE') p`)).rows).toEqual([{ p: false }])
   })
   it('ni kasnije vraćena prava ne otvaraju upis, a gost nema pristup', async () => {
     await migrate()
