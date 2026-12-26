@@ -117,4 +117,14 @@ update public.studiji set
   kalk = '{"ocjene_max":150,"polja":[{"id":"hrv","label":"Hrvatski (A)","razina":"A","max":50},{"id":"mat","label":"Matematika (A)","razina":"A","max":50},{"id":"eng","label":"Strani jezik (A)","razina":"A","max":50},{"id":"bio","label":"Biologija","razina":"izb","max":200},{"id":"fiz","label":"Fizika","razina":"izb","max":200},{"id":"kem","label":"Kemija","razina":"izb","max":200}],"posebno":{"label":"Test psihomotoričkih sposobnosti","max":100,"napomena":"Unesi % na testu psihomotorike."}}'::jsonb
 where id = 'medri__dentalna';
 
+-- ─── Datumi iz natječaja za 2026./2027. ─────────────────────────────────────
+update public.studiji set prijava_od = '7. travnja 2026', prijava_do = '8. lipnja 2026', prijava_do_iso = '2026-06-08', ispit = '3. srpnja 2026'
+where id = 'mef_zg__medicina';
+update public.studiji set prijava_od = '11. svibnja 2026', prijava_do = '29. svibnja 2026', prijava_do_iso = '2026-05-29', ispit = '29. lipnja 2026', ispit_iso = '2026-06-29'
+where id = 'sfzg__dentalna';
+update public.studiji set ispit = '30. lipnja i 1. srpnja 2026', ispit_iso = '2026-06-30'
+where id = 'kif__kineziologija';
+update public.studiji set prijava_od = '18. svibnja 2026', prijava_do = '5. lipnja 2026', prijava_do_iso = '2026-06-05', ispit = '27. lipnja 2026'
+where id = 'afz__arhitektura';
+
 commit;
