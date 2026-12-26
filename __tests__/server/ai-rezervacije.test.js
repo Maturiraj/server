@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,12 +7,16 @@ vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: mocks.admin }))
 import { GET } from '@/app/api/cron/medicinar/archive-expired-targets/route'
 
 const sql = file => readFileSync('supabase/migrations/' + file, 'utf8')
+// Evidencija se traži po sadržaju, jer se ime njezine migracije može promijeniti.
+const evidencija = readdirSync('supabase/migrations').filter(f => f.endsWith('.sql') && f < '20261226155000').sort()
+  .map(sql).filter(text => /\bai_usage_(monthly|reservations|events)\b/i.test(text))
+const DOPUNA = ['ai_usage_mark_uncertain(uuid)', 'ai_usage_prune()', 'ai_usage_release(uuid)', 'ai_usage_stats(uuid,date)']
 const ANA = '00000000-0000-4000-8000-000000000001'
 const LUKA = '00000000-0000-4000-8000-000000000002'
 const req = n => `10000000-0000-4000-8000-00000000000${n}`
 
 describe('istekle rezervacije', () => {
-  let db, pocetne, dopunjene
+  let db, pocetne, bezDopune, dopunjene
   const funkcije = async () => (await db.query(`select oid::regprocedure::text f, prosrc, prosecdef, proconfig, provolatile,
     has_function_privilege('anon', oid, 'EXECUTE') a, has_function_privilege('authenticated', oid, 'EXECUTE') u, has_function_privilege('service_role', oid, 'EXECUTE') s
     from pg_proc where proname like 'ai_usage_%' order by 1`)).rows
@@ -30,11 +34,12 @@ describe('istekle rezervacije', () => {
     await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
       alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
       create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${ANA}'), ('${LUKA}');`)
-    await db.exec(sql('20260922000000_ai_usage_ledger.sql'))
+    for (const text of evidencija) await db.exec(text)
     // Postojeća baza ima samo tablice te reserve i complete.
     pocetne = await funkcije()
-    await db.exec(`drop function ai_usage_mark_uncertain; drop function ai_usage_release; drop function ai_usage_stats; drop function ai_usage_prune;
+    await db.exec(DOPUNA.map(f => `drop function if exists public.${f};`).join('') + `
       alter table ai_usage_reservations rename constraint ai_usage_reservations_state_check to stanje`)
+    bezDopune = await funkcije()
     await db.exec(sql('20261226155000_ai_usage_functions.sql'))
     dopunjene = await funkcije()
     await db.exec(sql('20261226155000_ai_usage_functions.sql'))
@@ -42,9 +47,14 @@ describe('istekle rezervacije', () => {
   })
   afterEach(() => db.close())
 
-  it('dopuna vraća točno one funkcije koje je evidencija imala, s istim pravima', () => {
-    expect(pocetne).toHaveLength(6)
-    expect(dopunjene).toEqual(pocetne)
+  it('dopuna dodaje samo funkcije koje nedostaju, a postojeće ne mijenja', () => {
+    expect(bezDopune.map(f => f.f.split('(')[0])).toEqual(['ai_usage_complete', 'ai_usage_reserve'])
+    expect(dopunjene.filter(f => !DOPUNA.includes(f.f))).toEqual(bezDopune)
+    const dodane = dopunjene.filter(f => DOPUNA.includes(f.f))
+    expect(dodane.map(f => f.f)).toEqual(DOPUNA)
+    for (const f of dodane) expect(f).toMatchObject({ prosecdef: true, proconfig: ['search_path=""'], a: false, u: false, s: true })
+    // Ako ih je evidencija već imala, sadržaj ostaje isti.
+    for (const f of pocetne) expect(dopunjene).toContainEqual(f)
   })
   it('vraća samo neiskorišten iznos, a potvrđenu potrošnju ne dira', async () => {
     await reserve(1, 30); await complete(1, 25)

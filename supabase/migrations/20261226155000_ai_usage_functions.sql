@@ -1,5 +1,4 @@
--- Funkcije evidencije AI potrošnje iz 20260922000000_ai_usage_ledger.sql koje na postojećoj
--- bazi nedostaju. Ondje gdje već postoje, sadržaj ostaje isti.
+-- Funkcije evidencije AI potrošnje koje na postojećoj bazi nedostaju. Ondje gdje već postoje, sadržaj ostaje isti.
 begin;
 
 create or replace function public.ai_usage_mark_uncertain(p_request_id uuid)
