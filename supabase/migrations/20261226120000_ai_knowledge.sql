@@ -96,7 +96,7 @@ begin
   perform pg_advisory_xact_lock(hashtext('kb_index_tasks'));
   return null;
 end $$;
-create trigger trg_kb_sources_lock before insert or update on public.kb_sources
+create trigger trg_kb_sources_lock before insert or update or delete on public.kb_sources
   for each statement execute function public.kb_lock_sources();
 
 -- Popis nizova računa se ispočetka jednom po naredbi koja dira zadatke (nekoliko sekundi),
@@ -106,9 +106,12 @@ language plpgsql security definer set search_path = pg_catalog as $$
 begin
   if tg_op = 'INSERT' then
     if not exists (select 1 from new_rows n where n.kind = 'zadatak') then return null; end if;
-  elsif not exists (select 1 from new_rows n join old_rows o using (id)
+  elsif tg_op = 'DELETE' then
+    if not exists (select 1 from old_rows o where o.kind = 'zadatak') then return null; end if;
+  -- Promijenjena oznaka nema para, pa se i tada računa ispočetka.
+  elsif not exists (select 1 from new_rows n full join old_rows o using (id)
       where (n.kind, n.active, n.question_key) is distinct from (o.kind, o.active, o.question_key)
-        and 'zadatak' in (n.kind, o.kind)) then return null;
+        and 'zadatak' in (coalesce(n.kind, ''), coalesce(o.kind, ''))) then return null;
   end if;
   delete from public.kb_task_shingles;
   insert into public.kb_task_shingles (shingle, source_id, weight)
@@ -126,6 +129,8 @@ create trigger trg_kb_sources_index_insert after insert on public.kb_sources
   referencing new table as new_rows for each statement execute function public.kb_index_tasks();
 create trigger trg_kb_sources_index_update after update on public.kb_sources
   referencing old table as old_rows new table as new_rows for each statement execute function public.kb_index_tasks();
+create trigger trg_kb_sources_index_delete after delete on public.kb_sources
+  referencing old table as old_rows for each statement execute function public.kb_index_tasks();
 
 -- Promijenjen ili ugašen izvor odmah povlači odgovore koji se na njega oslanjaju.
 create function public.kb_expire_answers() returns trigger
@@ -189,10 +194,11 @@ language sql stable security definer set search_path = pg_catalog as $$
     where k.question_weight >= 2 and h.weight >= 0.6 * k.question_weight - 1e-9 and d.found >= 0.75 * d.needed
   )
   select exists (select 1 from tasks t where not t.unlocked
-    -- Isti ili gotovo isti zadatak iz ispita koji je učenik predao objašnjava to podudaranje.
+    -- Predani zadatak objašnjava podudaranje samo ako pokriva svaki pogođeni niz zaključanoga:
+    -- dugi zadaci iz različitih ispita znaju se razlikovati u jednom broju.
     and not exists (select 1 from tasks u where u.unlocked and u.score >= t.score - 1e-9
-      and 10 * (select count(*) from hits a join hits b using (shingle) where a.source_id = t.id and b.source_id = u.id)
-        >= 9 * (select count(*) from hits a where a.source_id = t.id)))
+      and not exists (select 1 from hits a where a.source_id = t.id
+        and not exists (select 1 from hits b where b.source_id = u.id and b.shingle = a.shingle))))
 $$;
 
 create function public.kb_get_answer(p_subject text, p_question_key text)
@@ -227,6 +233,8 @@ begin
   if jsonb_typeof(p_sources) is distinct from 'object' then raise exception 'KB_SOURCES_INVALID' using errcode = '22023'; end if;
   -- Istodobna priprema istog odgovora: druga čeka i zamjenjuje prvu.
   perform pg_advisory_xact_lock(hashtext('kb_answer'), hashtext(coalesce(p_task_id, p_subject || ' ' || p_question_key)));
+  -- Uvoz izvora i ova provjera čekaju jedno drugo, da se ne blokiraju.
+  perform pg_advisory_xact_lock_shared(hashtext('kb_index_tasks'));
   -- Zaključava izvore, da se gradivo ne promijeni između provjere i objave.
   select count(*) into v_known from (
     select 1 from public.kb_sources k join jsonb_each_text(p_sources) s on s.key = k.id

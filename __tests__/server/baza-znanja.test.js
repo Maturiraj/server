@@ -117,11 +117,11 @@ it('predan zadatak ne zaključava se zbog istog ili gotovo istog iz drugog ispit
   await attempt()
   expect(await mentions(KLJUC)).toBe(false)
   expect(await mentions(KLJUC, 'kolik je obujam stosc s polumjer 3 i visin 4')).toBe(true)
-  // Sličan zadatak s drugim brojevima ostaje zaključan i kad je uz njega zalijepljen predani.
-  await source({ id: 'mat:2025_ljeto_A:12', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '12', question_key: 'nacrtajt graf funkcij f x 48 x 24 x u koordinatn sustav' })
-  await source({ id: 'mat:2024_ljeto_A:5', kind: 'zadatak', exam_key: '2024_ljeto_A', question_id: '5', question_key: 'nacrtajt graf funkcij f x 7 x 9 u koordinatn sustav' })
-  expect(await mentions('nacrtajt graf funkcij f x 48 x 24 x u koordinatn sustav')).toBe(false)
-  expect(await mentions('nacrtajt graf funkcij f x 48 x 24 x u koordinatn sustav', 'nacrtajt graf funkcij f x 7 x 9 u koordinatn sustav')).toBe(true)
+  // Dugi zadatak koji se razlikuje samo u jednom broju ostaje zaključan i kad je uz njega zalijepljen predani.
+  await source({ id: 'mat:2025_ljeto_A:12', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '12', question_key: 'odredit jednadzb tangent na graf funkcij f zadan formul f x 2 x 3 u tock kojoj je apscis jednak x 4' })
+  await source({ id: 'mat:2024_ljeto_A:5', kind: 'zadatak', exam_key: '2024_ljeto_A', question_id: '5', question_key: 'odredit jednadzb tangent na graf funkcij f zadan formul f x 2 x 3 u tock kojoj je apscis jednak x 1' })
+  expect(await mentions('odredit jednadzb tangent na graf funkcij f zadan formul f x 2 x 3 u tock kojoj je apscis jednak x 4')).toBe(false)
+  expect(await mentions('odredit jednadzb tangent na graf funkcij f zadan formul f x 2 x 3 u tock kojoj je apscis jednak x 4', 'odredit jednadzb tangent na graf funkcij f zadan formul f x 2 x 3 u tock kojoj je apscis jednak x 1')).toBe(true)
 })
 
 it('popis nizova prati izmjene zadataka, a gradivo ga ne pokreće', async () => {
@@ -136,6 +136,20 @@ it('popis nizova prati izmjene zadataka, a gradivo ga ne pokreće', async () => 
   expect(await count()).toBe(4)
   await srv(`update kb_sources set active = false where kind = 'zadatak'`)
   expect(await count()).toBe(0)
+  await srv(`update kb_sources set id = 'mat:2025_ljeto_A:8', active = true where kind = 'zadatak'`)
+  expect(await count()).toBe(4)
+  await srv(`insert into kb_sources (id, kind, subject, title, body, content_hash, exam_key, question_id, question_key)
+    values ('mat:2025_ljeto_A:8', 'zadatak', 'mat', 'Z', 'B', $1, '2025_ljeto_A', '8', 'kolik iznos zbroj prvih sest')
+    on conflict (id) do update set question_key = excluded.question_key`, [H1])
+  expect(await count()).toBe(3)
+  await task()
+  const weight = async () => (await rows(`select question_weight as w from kb_sources where id = 'mat:2025_ljeto_A:7'`))[0].w
+  const own = await weight()
+  await source({ id: 'mat:2024_ljeto_A:7', kind: 'zadatak', exam_key: '2024_ljeto_A', question_id: '7', question_key: `${KLJUC} brojev` })
+  expect(await weight()).toBeLessThan(own)
+  // Brisati smije samo vlasnik baze.
+  await rows(`delete from kb_sources where id = 'mat:2024_ljeto_A:7'`)
+  expect(await weight()).toBe(own)
 })
 
 it('u vježbi se otključava samo odgovoreni zadatak', async () => {
