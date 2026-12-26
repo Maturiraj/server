@@ -97,8 +97,15 @@ describe('potvrda poslužitelja', () => {
     expect(await rows('select pct, verified from sim_progress where user_id = $1', [ANA])).toEqual([{ pct: 20, verified: true }])
     expect(await zbroj()).toMatchObject({ simulator_attempts_count: 1, simulator_best_score: '20.00' })
   })
+  it('zamjena pokušaja drugog predmeta osvježava i njegov zbroj', async () => {
+    await add({ attempt_id: 'isti', subject: 'hrv', pct: 100 })
+    await add({ attempt_id: 'isti', subject: 'mat', pct: 10, verified: true }, 'service_role')
+    expect([(await zbroj('hrvatski')).simulator_attempts_count, (await zbroj()).simulator_attempts_count]).toEqual([0, 1])
+  })
   it('vrijeme pokušaja ne bira korisnik', async () => {
     await add({ created_at: '2999-01-01' })
+    await as('authenticated', `insert into discere_answer_events (user_id, subject, is_correct, created_at) values ('${ANA}', 'mat', true, '2999-01-01')`)
+    expect((await rows('select last_activity_at <= now() ok from user_predmet_progress where user_id = $1', [ANA]))).toEqual([{ ok: true }])
     expect(await rows('select created_at <= now() ok from sim_progress where user_id = $1', [ANA])).toEqual([{ ok: true }])
   })
   it('učenik ne može prepraviti zbroj', async () => {

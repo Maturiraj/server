@@ -37,21 +37,40 @@ create policy "sim_progress insert own" on public.sim_progress
 revoke update, delete, truncate on public.sim_progress from anon, authenticated;
 grant select, insert on public.sim_progress to service_role;
 
--- Vrijeme pokušaja određuje baza; samo poslužitelj smije upisati stariji pokušaj.
-create function public.stamp_attempt() returns trigger
+-- Vrijeme određuje baza; samo poslužitelj smije upisati stariji pokušaj.
+create function public.stamp_created_at() returns trigger
 language plpgsql set search_path = pg_catalog as $$
 begin
   if current_user in ('anon', 'authenticated') then new.created_at := now(); end if;
   return new;
 end $$;
 create trigger trg_sim_progress_stamp before insert on public.sim_progress
-  for each row execute function public.stamp_attempt();
+  for each row execute function public.stamp_created_at();
+create trigger trg_discere_answer_stamp before insert on public.discere_answer_events
+  for each row execute function public.stamp_created_at();
+
+-- Preglednik i poslužitelj mogu isti pokušaj spremati istodobno: drugi čeka i vidi prvi.
+create function public.lock_attempt() returns trigger
+language plpgsql set search_path = pg_catalog as $$
+begin
+  perform pg_advisory_xact_lock(hashtext(new.user_id::text), hashtext(new.attempt_id));
+  return new;
+end $$;
+-- Okidači idu abecedno, pa je ovaj prije trg_sim_progress_verified.
+create trigger trg_sim_progress_lock before insert on public.sim_progress
+  for each row when (new.attempt_id is not null) execute function public.lock_attempt();
 
 -- Preglednik je isti pokušaj možda već spremio sam; potvrđeni zapis ga zamjenjuje.
 create function public.replace_unverified_attempt() returns trigger
 language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  v_subject text;
 begin
-  delete from public.sim_progress s where s.user_id = new.user_id and s.attempt_id = new.attempt_id and not s.verified;
+  delete from public.sim_progress s where s.user_id = new.user_id and s.attempt_id = new.attempt_id and not s.verified
+    returning s.subject into v_subject;
+  if v_subject <> new.subject then
+    perform public.try_refresh_predmet_progress(new.user_id, public.derive_predmet_from_subject(v_subject));
+  end if;
   return new;
 end $$;
 revoke all on function public.replace_unverified_attempt() from public, anon, authenticated, service_role;
@@ -144,7 +163,8 @@ begin
   -- Dva istodobna pokušaja: drugi čeka i vidi prvi.
   perform pg_advisory_xact_lock(hashtext('predmet_progress'), hashtext(p_user::text || p_predmet));
   perform public.refresh_predmet_progress(p_user, p_predmet);
-exception when others then
+-- others ne obuhvaća istek vremena naredbe.
+exception when query_canceled or others then
   raise warning 'predmet_progress: %', sqlstate;
 end $$;
 revoke all on function public.try_refresh_predmet_progress(uuid, text) from public, anon, authenticated, service_role;
