@@ -1,14 +1,16 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { emailReady, publishedEmail, sendEmail } from '@/lib/email/rangListe'
+import { EVENTS, emailReady, eventEmail, eventOpen, sendEmail } from '@/lib/email/rangListe'
 
 export const maxDuration = 300
 const START_LIMIT_MS = 240_000
 
-// Pokreće se ručno kad su rang-liste stvarno objavljene:
-//   POST /api/email/rang-liste/posalji           samo broji
-//   POST /api/email/rang-liste/posalji?slanje=da šalje
+// Pokreće se ručno, kad je događaj stvarno nastupio:
+//   POST /api/email/rang-liste/posalji?dogadaj=ID           samo broji
+//   POST /api/email/rang-liste/posalji?dogadaj=ID&slanje=da šalje
 // uz Authorization: Bearer CRON_SECRET. Slanje traži i RANG_LISTE_SLANJE_ENABLED=true.
+// Ponovljeni poziv istog događaja šalje samo onima koji ga još nisu dobili, a
+// skupinu s nepotvrđenim ishodom ponavlja s istom oznakom (unutar 23 sata).
 export async function POST(request) {
   const cronSecret = process.env.CRON_SECRET
   if (!cronSecret || request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
@@ -16,40 +18,39 @@ export async function POST(request) {
   }
 
   const db = createAdminClient()
+  const params = new URL(request.url).searchParams
+  const id = params.get('dogadaj') || ''
+  const event = Object.hasOwn(EVENTS, id) ? EVENTS[id] : null
+  if (!event) return NextResponse.json({ error: 'Nepoznat događaj.', dogadaji: Object.keys(EVENTS) }, { status: 400 })
   const waiting = async () => {
-    const { count, error } = await db.from('rank_list_subscriptions')
-      .select('id', { count: 'exact', head: true }).not('confirmed_at', 'is', null).is('sent_at', null)
+    const { data, error } = await db.rpc('count_rank_list_waiting', { p_event: id, p_topic: event.tema })
     if (error) throw new Error(error.message)
-    return count
+    return { ceka: data.waiting, nedovrseno: data.unfinished }
   }
 
   const results = { poslano: 0, odbijeno: 0, nepoznato: 0 }
   try {
-    if (new URL(request.url).searchParams.get('slanje') !== 'da') return NextResponse.json({ probno: true, ceka: await waiting() })
+    if (params.get('slanje') !== 'da') return NextResponse.json({ probno: true, otvoreno: eventOpen(event), ...await waiting() })
     if (process.env.RANG_LISTE_SLANJE_ENABLED !== 'true' || !emailReady()) {
       return NextResponse.json({ error: 'Slanje nije uključeno.' }, { status: 503 })
     }
+    if (!eventOpen(event)) return NextResponse.json({ error: `Događaj se šalje od ${event.od} do ${event.do}.` }, { status: 409 })
 
     const started = Date.now()
     while (Date.now() - started < START_LIMIT_MS) {
-      const { data: batch, error } = await db.rpc('claim_rank_list_batch', { p_limit: 100 })
+      const { data: batch, error } = await db.rpc('claim_rank_list_batch', { p_event: id, p_topic: event.tema, p_limit: 100 })
       if (error) throw new Error(error.message)
       if (!batch.length) break
-      const outcome = await sendEmail(batch.map(publishedEmail), `rang-liste-${batch[0].id}`)
-      if (outcome === 'sent') { results.poslano += batch.length; continue }
-      if (outcome === 'rejected') {
-        // Ništa nije poslano: vrati skupinu i stani, isti bi se kvar ponovio.
-        results.odbijeno += batch.length
-        const { error: releaseError } = await db.rpc('release_rank_list_batch', { p_ids: batch.map(b => b.id) })
-        if (releaseError) throw new Error(releaseError.message)
-      } else {
-        // Možda je poslano. Radije jedna poruka manje nego dvije; provjeri u Resendu.
-        results.nepoznato += batch.length
-        console.error('[rang-liste] nepoznat ishod:', batch.map(b => b.id).join(','))
-      }
-      break
+      const key = `${id}-${batch[0].batch}`
+      const mails = batch.map(b => eventEmail(event, b))
+      let outcome = await sendEmail(mails, key)
+      if (outcome === 'unknown') outcome = await sendEmail(mails, key)
+      const { error: settleError } = await db.rpc('settle_rank_list_batch', { p_batch: batch[0].batch, p_outcome: outcome })
+      if (settleError) throw new Error(settleError.message)
+      results[{ sent: 'poslano', rejected: 'odbijeno', unknown: 'nepoznato' }[outcome]] += batch.length
+      if (outcome !== 'sent') break // isti bi se kvar ponovio
     }
-    return NextResponse.json({ ...results, ceka: await waiting() }, { status: results.odbijeno || results.nepoznato ? 502 : 200 })
+    return NextResponse.json({ ...results, ...await waiting() }, { status: results.odbijeno || results.nepoznato ? 502 : 200 })
   } catch (error) {
     console.error('[rang-liste] slanje:', error.message)
     return NextResponse.json({ ...results, error: 'Interna greška.' }, { status: 500 })
