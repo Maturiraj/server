@@ -67,6 +67,8 @@ Rate limit prikazuje ono što je pronađeno u samoj ruti. Stripe potpis ili CDN 
 | 33 | `/api/prijemni/compare-suggestions` | GET | Javno samo ako je agregat anonimiziran i k-thresholdan | da | samo query limit 500 redaka | `P1` — javni service-role aggregation i privacy threshold |
 | 34 | `/api/push/send-deadline-reminders` | GET | Poseban fail-closed job identitet | da | idempotency window, nije request limiter | `P1` — `CRON-01`; secret i notification volume |
 | 35 | `/api/quick-message` | POST | Verificirani parent + ownership/relationship provjera | ne | nema | `P1` — trenutačno javni placeholder koji lažno vraća uspjeh |
+| 47 | `/api/quick-message/zadatak` | POST | Javno ili prijavljen korisnik + same-origin; strogo provjeren unos do 4 KB | da; samo RPC `submit_question_report` | približno 20/h i 40/dan po računu, 60/h i 150/dan po mreži, 2000/dan ukupno | `R0` — račun i adresa ne spremaju se uz prijavu; kontakti se uklanjaju iz poruke |
+| 48 | `/api/quick-message/kvar` | POST | Javno + same-origin; unos do 2 KB, spremaju se samo poznati oblici poruka | da; samo RPC `record_error_group` | približno 20/h i 40/dan po mreži, 1000 novih vrsta dnevno | `R0` — uvijek 204; zapis je grupa kvara, briše se nakon 30 dana |
 | 36 | `/api/session` | GET | Verificirani korisnik; session mora pripadati njemu | ne | nema | `P1` — javni Stripe session lookup bez ownership provjere |
 | 37 | `/api/stripe/checkout` | POST | Trajno onemogućen; samo canonical `/api/checkout` smije biti aktivan | ne | nije primjenjivo | `P0-contained` — lokalni hard 410, ukloniti nakon konsolidacije |
 | 38 | `/api/stripe/portal` | POST | Verificirani korisnik koji posjeduje Stripe customer | ne | nema | `R0` — auth postoji; dodati rate limit i kanonski customer mapping test |
