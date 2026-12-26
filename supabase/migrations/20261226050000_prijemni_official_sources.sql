@@ -1,7 +1,6 @@
 -- Pragovi i uvjeti prijemnih prema službenim izvorima, provjereno 26. 12. 2026.
 --
--- azvo: AZVO, Bodovni pragovi (22. 9. 2025.), stupac "Potrebno bodova", zaokruženo
---       na cijeli broj jer je pragovi.prag cjelobrojan
+-- azvo: AZVO, Bodovni pragovi (22. 9. 2025.), stupac "Potrebno bodova"
 -- unizg: Sveučilište u Zagrebu, natječaj za upis 2026./2027.
 -- fdmri: Fakultet dentalne medicine Rijeka, uvjeti upisa 2026./2027.
 -- uniri: Sveučilište u Rijeci, natječaj za upis 2026./2027.
@@ -13,16 +12,16 @@ begin;
 insert into public.pragovi (studij_id, godina, prag, source, source_url, verified)
 select v.id, 2025, v.prag, 'AZVO', 'https://www.srednja.hr/app/uploads/2025/09/bodovni-prag-za-upis-fakulteta-2025.pdf', true
 from (values
-  ('mef_zg__medicina',  654), -- 654,3
-  ('sfzg__dentalna',    714), -- 714
-  ('vef__vet',          504), -- 503,6
-  ('kif__kineziologija',468), -- 468,2
-  ('afz__arhitektura',  643), -- 642,7
-  ('adu__gluma',        704), -- 703,6
-  ('adu__reziija',      533), -- 533,2
-  ('adu__dramaturgija', 717), -- 716,9
-  ('medri__medicina',   622), -- 621,9
-  ('medri__dentalna',   652)  -- 651,5
+  ('mef_zg__medicina',  654.3),
+  ('sfzg__dentalna',    714),
+  ('vef__vet',          503.6),
+  ('kif__kineziologija',468.2),
+  ('afz__arhitektura',  642.7),
+  ('adu__gluma',        703.6),
+  ('adu__reziija',      533.2),
+  ('adu__dramaturgija', 716.9),
+  ('medri__medicina',   621.9),
+  ('medri__dentalna',   651.5)
 ) as v(id, prag)
 join public.studiji s on s.id = v.id
 on conflict (studij_id, godina) do update set
