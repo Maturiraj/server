@@ -124,6 +124,8 @@ describe('brisanje računa', () => {
     expect(Object.entries(await count(ANA)).filter(([, n]) => n)).toEqual([])
     expect(await count(LUKA)).toEqual(luka)
     expect((await rows('select count(*)::int n from plan_weeks'))[0].n).toBe(1)
+    // Ni u kopijama redaka unutar audita.
+    expect(await rows(`select id from pragovi_audit where concat(old_values, new_values) like '%${ANA}%'`)).toEqual([])
     // Podaci o pragovima ostaju, bez osobe.
     expect((await rows('select count(*)::int n from pragovi_staging'))[0].n).toBe(2)
   })

@@ -65,6 +65,12 @@ begin
            select o.session_id from public.analytics_events o where o.user_id = old.id));
   update public.paywall_events e set metadata = '{}'::jsonb where e.user_id = old.id;
 
+  -- Okidač nad pragovima u audit kopira cijeli redak, pa i id administratora.
+  update public.pragovi set last_verified_by = null where last_verified_by = old.id;
+  update public.pragovi_audit
+     set old_values = old_values - 'last_verified_by', new_values = new_values - 'last_verified_by'
+   where old.id::text in (old_values ->> 'last_verified_by', new_values ->> 'last_verified_by');
+
   return old;
 end $$;
 
