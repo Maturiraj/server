@@ -67,6 +67,7 @@ it('preglednik ne čita bazu znanja i ne zove njezine funkcije', async () => {
     for (const table of ['kb_sources', 'kb_answers', 'kb_answer_sources', 'kb_reports']) {
       await expect(as(role, `select * from ${table}`)).rejects.toThrow(/permission denied/)
     }
+    await expect(as('service_role', `insert into kb_answers (subject) values ('mat')`)).rejects.toThrow(/permission denied/)
     await expect(as(role, `select * from kb_get_task('${ANA}', 'x')`)).rejects.toThrow(/permission denied/)
     await expect(as(role, `select * from kb_search('${ANA}', 'mat', 'niz', 5)`)).rejects.toThrow(/permission denied/)
   }
@@ -86,16 +87,24 @@ it('zadatak je zaključan do predaje koju je potvrdio poslužitelj', async () =>
   expect(await getTask()).toEqual(locked)
   expect(await search()).toEqual([])
   expect(await mentions(`pomozi ${KLJUC} hvala`)).toBe(true)
-  expect(await mentions('zbroj niz')).toBe(false)
+  // Umetnuta i promijenjena riječ ne pomažu, a dio riječi ili opće pitanje ne zaključava.
+  expect(await mentions('koliko iznos zbroj ovih prvih deset clanov aritmetick niz')).toBe(true)
+  expect(await mentions('koliko iznos zbroj prvih deset clanov nek niz')).toBe(true)
+  expect(await mentions('kako racun zbroj clanov aritmetick niz')).toBe(false)
+  await source({ id: 'mat:2025_ljeto_A:9', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '9', question_key: 'rijes 2 x + 3 = 7' })
+  expect(await mentions('rijes 2 x + 3 = 7')).toBe(true)
+  expect(await mentions('rijes 2 x + 3 = 75')).toBe(false)
 
   await attempt()
   expect(await getTask()).toMatchObject({ status: 'otkljucan', answer: 'Objašnjenje.' })
-  expect(await search()).toEqual(['mat:2025_ljeto_A:7'])
+  expect((await search()).sort()).toEqual(['mat:2025_ljeto_A:7', 'mat:2025_ljeto_A:9'])
   expect(await mentions(`pomozi ${KLJUC} hvala`)).toBe(false)
 })
 
 it('u vježbi se otključava samo odgovoreni zadatak', async () => {
   await task()
+  await attempt({ exam_mode: false, question_results: { 7: false }, unanswered: JSON.stringify(['7']) })
+  expect((await getTask()).status).toBe('zakljucan')
   await attempt({ exam_mode: false, question_results: { 7: false } })
   expect((await getTask()).status).toBe('otkljucan')
   expect((await getTask(IVO)).status).toBe('zakljucan')
@@ -107,9 +116,11 @@ it.each([
   ['račun nije potvrđen', { calc: 'nepotvrden' }],
   ['nema izvora', { sources: {} }],
   ['izvor se promijenio od provjere', { sources: { 'skripta:mat:nizovi': H2 } }],
+  ['opći odgovor nastaje iz ispitnog zadatka', { sources: { 'mat:2025_ljeto_A:7': H1 } }],
   ['jedan izvor ne postoji', { sources: { 'skripta:mat:nizovi': H1, izmisljen: H1 } }],
 ])('ne objavljuje kad %s', async (_name, over) => {
   await source()
+  await task()
   expect(await save(over)).toBe('odbijeno')
   expect(await answer()).toBeUndefined()
 })

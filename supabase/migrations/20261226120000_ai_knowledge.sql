@@ -13,6 +13,7 @@ create table public.kb_sources (
   question_id  text,
   -- Tekst zadatka sveden na korijene riječi; po njemu se prepoznaje zadatak zalijepljen u razgovor.
   question_key text,
+  question_words text[] generated always as (string_to_array(question_key, ' ')) stored,
   content_hash text not null check (content_hash ~ '^[0-9a-f]{64}$'),
   active       boolean not null default true,
   updated_at   timestamptz not null default now(),
@@ -26,7 +27,7 @@ create index kb_sources_task_idx on public.kb_sources (subject, exam_key) where 
 create table public.kb_answers (
   id           uuid primary key default gen_random_uuid(),
   subject      text not null check (subject ~ '^[a-z]{2,12}$'),
-  -- Objašnjenje zadatka ima task_id, a opće pitanje question i question_key.
+  -- Objašnjenje zadatka ima task_id, a opće pitanje question i question_key (strogi zapis pitanja).
   task_id      text references public.kb_sources(id),
   question     text check (length(question) between 3 and 300),
   question_key text check (length(question_key) between 3 and 300),
@@ -64,7 +65,7 @@ alter table public.kb_sources enable row level security;
 alter table public.kb_answers enable row level security;
 alter table public.kb_answer_sources enable row level security;
 alter table public.kb_reports enable row level security;
-revoke all on public.kb_sources, public.kb_answers, public.kb_answer_sources, public.kb_reports from public, anon, authenticated;
+revoke all on public.kb_sources, public.kb_answers, public.kb_answer_sources, public.kb_reports from public, anon, authenticated, service_role;
 grant select, insert, update on public.kb_sources to service_role;
 grant select on public.kb_answers, public.kb_answer_sources, public.kb_reports to service_role;
 
@@ -87,7 +88,8 @@ create function public.kb_task_unlocked(p_user uuid, p_subject text, p_exam_key 
 language sql stable security definer set search_path = pg_catalog as $$
   select exists (select 1 from public.sim_progress s
     where s.user_id = p_user and s.subject = p_subject and s.exam_key = p_exam_key and s.source = 'ispit' and s.verified
-      and (s.exam_mode or coalesce(s.question_results ? p_question_id, false)))
+      -- Preskočen zadatak u vježbi nije odgovoren, iako u ishodima može pisati false.
+      and (s.exam_mode or (coalesce(s.question_results ? p_question_id, false) and not s.unanswered ? p_question_id)))
 $$;
 
 create function public.kb_get_task(p_user uuid, p_task_id text)
@@ -107,12 +109,18 @@ begin
   end if;
 end $$;
 
--- Je li u poruci tekst zadatka koji učenik još nije predao.
+-- Je li u tekstu zadatak koji učenik još nije predao: doslovno, po granicama riječi, ili s
+-- barem 85 % njegovih riječi. Zadatak prepričan drugim riječima ovako se ne prepoznaje.
 create function public.kb_mentions_locked_task(p_user uuid, p_message_key text) returns boolean
 language sql stable security definer set search_path = pg_catalog as $$
+  with told as materialized (select distinct w from unnest(string_to_array(p_message_key, ' ')) w)
   select exists (select 1 from public.kb_sources k
-    where k.kind = 'zadatak' and k.active and length(k.question_key) >= 25
-      and strpos(p_message_key, k.question_key) > 0
+    where k.kind = 'zadatak' and k.active and k.question_words && (select array_agg(t.w) from told t)
+      and (strpos(' ' || p_message_key || ' ', ' ' || k.question_key || ' ') > 0
+        or (cardinality(k.question_words) >= 6
+          and (select count(*) from unnest(k.question_words) w where w in (select t.w from told t)) >= 0.85 * cardinality(k.question_words)
+          -- Drugi broj znači drugi zadatak.
+          and not exists (select 1 from unnest(k.question_words) w where w ~ '^[0-9]' and w not in (select t.w from told t))))
       and not public.kb_task_unlocked(p_user, k.subject, k.exam_key, k.question_id))
 $$;
 
@@ -146,10 +154,14 @@ declare
   v_known integer;
 begin
   if jsonb_typeof(p_sources) is distinct from 'object' then raise exception 'KB_SOURCES_INVALID' using errcode = '22023'; end if;
+  -- Istodobna priprema istog odgovora: druga čeka i zamjenjuje prvu.
+  perform pg_advisory_xact_lock(hashtext('kb_answer'), hashtext(coalesce(p_task_id, p_subject || ' ' || p_question_key)));
   -- Zaključava izvore, da se gradivo ne promijeni između provjere i objave.
   select count(*) into v_known from (
     select 1 from public.kb_sources k join jsonb_each_text(p_sources) s on s.key = k.id
-    where k.active and k.content_hash = s.value order by k.id for share of k) x;
+    where k.active and k.content_hash = s.value
+      -- Opći odgovor vidi svatko, pa ne smije nastati iz zadatka koji je nekome još zaključan.
+      and (k.kind = 'skripta' or k.id = p_task_id) order by k.id for share of k) x;
   if p_agrees and p_writer <> p_checker and p_calculation <> 'nepotvrden'
      and v_known > 0 and v_known = (select count(*) from jsonb_object_keys(p_sources))
      and (p_task_id is null or p_sources ? p_task_id) then
