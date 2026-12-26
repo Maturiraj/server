@@ -86,9 +86,14 @@ beforeAll(async () => {
       await db.exec(`alter table profiles drop constraint profiles_id_fkey, add constraint profiles_id_fkey foreign key (id) references auth.users(id);
         alter table profiles add column if not exists parent_id uuid constraint profiles_parent_id_fkey references profiles(id);
         alter table subscriptions drop constraint subscriptions_user_id_fkey, add constraint subscriptions_user_id_fkey foreign key (user_id) references profiles(id);
-        create table nepoznata (user_id uuid references profiles(id))`)
-      await expect(db.exec(readFileSync(resolve(dir, file), 'utf8'))).rejects.toThrow(/Veze bez pravila brisanja: nepoznata/)
-      await db.exec('rollback; drop table nepoznata')
+        create schema druga; create table nepoznata (user_id uuid references profiles(id));
+        create table posredna (id uuid references subscriptions(id));
+        create table druga.shema (user_id uuid references auth.users(id));
+        create table obavezna (user_id uuid not null references auth.users(id) on delete set null)`)
+      for (const t of ['druga.shema', 'nepoznata', 'obavezna', 'posredna']) {
+        await expect(db.exec(readFileSync(resolve(dir, file), 'utf8'))).rejects.toThrow(`Veze bez pravila brisanja: ${t}`)
+        await db.exec(`rollback; drop table ${t}`)
+      }
     }
     await db.exec(readFileSync(resolve(dir, file), 'utf8'))
   }

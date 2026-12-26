@@ -33,11 +33,18 @@ begin
       v_link.tbl, v_link.conname, v_link.col, v_link.target, v_link.target_col, v_link.rule);
   end loop;
 
-  -- Nepoznata veza: bolje da padne ova migracija nego brisanje računa.
-  select string_agg(format('%s (%s)', c.conrelid::regclass, c.conname), ', ') into v_rest
-  from pg_constraint c join pg_class r on r.oid = c.conrelid
-  where c.contype = 'f' and c.confrelid in ('auth.users'::regclass, 'public.profiles'::regclass)
-    and c.confdeltype in ('a', 'r') and r.relnamespace = 'public'::regnamespace;
+  -- Nepoznata veza: bolje da padne ova migracija nego brisanje računa. Gledaju se i
+  -- veze na tablice koje se brišu s računom te "set null" nad obaveznim stupcem.
+  with recursive deleted(tbl) as (
+    select unnest(array['auth.users', 'public.profiles']::regclass[])::oid
+    union
+    select c.conrelid from pg_constraint c join deleted d on c.confrelid = d.tbl where c.contype = 'f' and c.confdeltype = 'c'
+  )
+  select string_agg(distinct format('%s (%s)', c.conrelid::regclass, c.conname), ', ') into v_rest
+  from pg_constraint c join deleted d on c.confrelid = d.tbl
+  where c.contype = 'f' and (
+    (c.confdeltype in ('a', 'r') and (c.confrelid in ('auth.users'::regclass, 'public.profiles'::regclass) or c.conrelid not in (select tbl from deleted)))
+    or (c.confdeltype = 'n' and exists (select 1 from pg_attribute a where a.attrelid = c.conrelid and a.attnum = any (c.conkey) and a.attnotnull)));
   if v_rest is not null then raise exception 'Veze bez pravila brisanja: %', v_rest; end if;
 end $$;
 
