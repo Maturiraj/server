@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), limit: vi.fn(), getUser: vi.fn() }))
@@ -194,7 +194,7 @@ describe('baza', () => {
   const reports = (closed = false, subject = '') => as('authenticated', 'select public.admin_question_reports($1, $2, 0) r', [subject, closed], ADMIN).then(x => x[0].r.rows)
 
   beforeAll(async () => {
-    db = new PGlite()
+    db = await novaBaza()
     await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
       create schema auth; grant usage on schema auth to anon, authenticated;
       create table auth.users (id uuid primary key, deleted_at timestamptz, is_anonymous boolean, banned_until timestamptz, raw_app_meta_data jsonb);

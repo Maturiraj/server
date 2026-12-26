@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { matchStudij } from '@/lib/prijemni/matcher'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -14,7 +14,7 @@ const rows = async (q, p) => (await db.query(q, p)).rows
 const columns = async () => (await rows(`select column_name from information_schema.columns where table_name = 'studiji_view' order by ordinal_position`)).map(r => r.column_name)
 
 beforeAll(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;

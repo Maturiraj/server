@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const ANA = '00000000-0000-4000-8000-000000000001'
@@ -14,7 +14,7 @@ const use = (hash, user = ANA) => call('use_account_deletion_code', user, hash)
 const pass = interval => db.exec(`update account_deletion_codes set sent_at = sent_at - interval '${interval}', expires_at = expires_at - interval '${interval}', window_start = window_start - interval '${interval}'`)
 
 beforeEach(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; create table auth.users (id uuid primary key, email text, last_sign_in_at timestamptz); insert into auth.users values ('${ANA}', 'ana@x.hr'), ('${LUKA}', null);`)
   await db.exec(readFileSync('supabase/migrations/20261226070000_account_deletion_code.sql', 'utf8'))

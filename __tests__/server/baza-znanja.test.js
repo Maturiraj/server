@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 
 const dir = 'supabase/migrations/'
@@ -44,7 +44,7 @@ const getTask = async (user = ANA) => (await srv(`select * from kb_get_task($1, 
 const search = async (q = 'nizo:* | zbro:*', subject = 'mat') => (await srv('select id from kb_search($1, $2, $3, 5)', [ANA, subject, q])).map((r) => r.id)
 
 beforeAll(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ admin: vi.fn(), tasks: [] }))
@@ -32,7 +32,7 @@ const client = {
 }
 
 beforeEach(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; create table auth.users (id uuid primary key default gen_random_uuid(), email text);`)
   await db.exec(readFileSync('supabase/migrations/20261226060000_rank_list_notifications.sql', 'utf8'))

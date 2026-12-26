@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ admin: vi.fn() }))
@@ -32,7 +32,7 @@ describe('istekle rezervacije', () => {
   const states = async () => Object.fromEntries((await db.query('select right(request_id::text, 1) n, state from ai_usage_reservations order by 1')).rows.map(r => [r.n, r.state]))
 
   beforeEach(async () => {
-    db = new PGlite()
+    db = await novaBaza()
     await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
       alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
       create schema auth; create table auth.users (id uuid primary key); insert into auth.users values ('${ANA}'), ('${LUKA}');`)

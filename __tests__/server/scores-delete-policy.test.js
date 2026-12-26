@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { expect, it } from 'vitest'
 
 const migration = readFileSync(
@@ -12,7 +12,7 @@ const ME = '00000000-0000-0000-0000-000000000001'
 const OTHER = '00000000-0000-0000-0000-000000000002'
 
 it('korisnik briše samo vlastite bodove', async () => {
-  const db = new PGlite()
+  const db = await novaBaza()
   try {
     await db.exec(`
       create role anon; create role authenticated;

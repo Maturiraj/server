@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 const dir = 'supabase/migrations/'
@@ -30,7 +30,7 @@ const add = (over = {}, role = 'authenticated') => {
 const zbroj = async (predmet = 'matematika', uid = ANA) => (await rows('select * from user_predmet_progress where user_id = $1 and predmet = $2', [uid, predmet]))[0]
 
 beforeAll(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;

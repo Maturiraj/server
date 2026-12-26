@@ -1,6 +1,6 @@
 import { createECDH } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn() }))
@@ -27,7 +27,7 @@ const add = (over = {}, role = 'authenticated') => {
   return as(role, 'insert into push_subscriptions (user_id, endpoint, p256dh, auth_key, studij_ids) values ($1, $2, $3, $4, $5) returning id', [ME, r.endpoint, r.p256dh, r.auth_key, r.studij_ids])
 }
 beforeEach(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
     create schema auth; grant usage on schema auth to authenticated;

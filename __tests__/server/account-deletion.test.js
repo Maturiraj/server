@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // Izvršava CIJELI lanac migracija, pa brisanje provjerava nad stvarnom shemom.
@@ -22,12 +22,17 @@ const links = () => rows(`
 const seed = u => `
   insert into ab_assignments (experiment_id, user_id, variant) values ('test', '${u}', 'a');
   insert into account_deletion_codes (user_id, expires_at) values ('${u}', now());
+  insert into account_requests (user_id, request_type, processed_by) values ('${u}', 'export', '${u}');
   insert into activity_events (user_id, section) values ('${u}', 's');
   insert into ai_briefings (user_id, week_of, summary, priorities) values ('${u}', '2026-01-05', 's', '[]');
+  with c as (insert into ai_conversations (user_id, subject) values ('${u}', 'bio') returning id)
+    insert into ai_messages (conversation_id, user_id, role, content) select id, '${u}', 'user', 'pitanje' from c;
   insert into ai_rate_limit (user_id, route) values ('${u}', 'r');
   insert into ai_usage_events (request_id, user_id, period, feature, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, actual_microusd, price_version)
     values (gen_random_uuid(), '${u}', '2026-01-01', 'f', 'm', 1, 1, 0, 0, 1, 'v');
   insert into ai_usage_monthly (user_id, period) values ('${u}', '2026-01-01');
+  insert into ai_usage_periods (user_id, period_start) values ('${u}', '2026-01-01');
+  insert into ai_usage_reservations_legacy (idempotency_key, user_id, endpoint) values ('${u}', '${u}', 'tutor');
   insert into ai_usage_reservations (request_id, user_id, period, feature, model, reserved_microusd, expires_at)
     values (gen_random_uuid(), '${u}', '2026-01-01', 'f', 'm', 1, now());
   insert into analytics_events (session_id, user_id, event_name, meta, url) values ('ses-${u}', '${u}', 'e', '{"q":"x"}', '/a');
@@ -56,6 +61,14 @@ const seed = u => `
   insert into paywall_events (user_id, event_type, metadata) values ('${u}', 'e', '{"q":"x"}');
   with p as (insert into study_plans (user_id) values ('${u}') returning id) insert into plan_weeks (plan_id) select id from p;
   insert into progress_log (user_id, plan_id, hours_spent) select '${u}', id, 1 from study_plans where user_id = '${u}';
+  insert into plan_score_progress (user_id) values ('${u}');
+  insert into privacy_audit_events (user_id, event_type) values ('${u}', 'export_requested');
+  insert into privacy_consents (user_id, consent_type, version, status) values ('${u}', 'analytics', '1', 'accepted');
+  insert into pro_trials (user_id, ends_at) values ('${u}', now() + interval '1 day');
+  with n as (insert into user_notifications (user_id, category, title, body) values ('${u}', 'system', 'n', 't') returning id)
+    insert into notification_deliveries (notification_id, user_id, channel) select id, '${u}', 'email' from n;
+  insert into user_settings (user_id) values ('${u}') on conflict do nothing;
+  insert into user_workspace_preferences (user_id) values ('${u}') on conflict do nothing;
   insert into prijemni_events (user_id, event_type) values ('${u}', 'e');
   insert into push_subscriptions (user_id, endpoint, p256dh, auth_key) values ('${u}', 'https://fcm.googleapis.com/fcm/send/${u}', 'B${'A'.repeat(86)}', '${'A'.repeat(22)}');
   insert into reminders (user_id, studij_id, tip, target_date) select '${u}', id, 'ispit', '2026-06-01' from studiji limit 1;
@@ -75,7 +88,7 @@ const seed = u => `
 `
 
 beforeAll(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`
     create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;
@@ -103,6 +116,10 @@ beforeAll(async () => {
     }
     await db.exec(readFileSync(resolve(dir, file), 'utf8'))
   }
+  // Starije tablice prava poslužitelja dobivaju iz zadanih prava Supabasea, a ne iz migracije.
+  await db.exec(`grant select on account_requests, ai_conversations, ai_messages, ai_usage_periods, ai_usage_reservations_legacy,
+    notification_deliveries, plan_score_progress, privacy_audit_events, privacy_consents, pro_trials, user_notifications,
+    user_settings, user_workspace_preferences to service_role`)
   // Ponovljena primjena ne smije pasti.
   await db.exec(readFileSync(resolve(dir, THIS), 'utf8'))
 

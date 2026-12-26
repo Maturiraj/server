@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { PGlite } from '@electric-sql/pglite'
+import { novaBaza } from './nova-baza.mjs'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const dir = 'supabase/migrations/'
@@ -14,7 +14,7 @@ const pogled = async () => ({
   redaka: await rows('select * from studiji_view order by id'),
 })
 beforeEach(async () => {
-  db = new PGlite()
+  db = await novaBaza()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
     create schema auth; create table auth.users (id uuid primary key);
