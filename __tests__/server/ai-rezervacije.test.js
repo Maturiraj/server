@@ -9,7 +9,7 @@ import { GET } from '@/app/api/cron/medicinar/archive-expired-targets/route'
 const sql = file => readFileSync('supabase/migrations/' + file, 'utf8')
 // Evidencija se traži po sadržaju, jer se ime njezine migracije može promijeniti.
 const evidencija = readdirSync('supabase/migrations').filter(f => f.endsWith('.sql') && f < '20261226155000').sort()
-  .map(sql).filter(text => /\bai_usage_(monthly|reservations|events)\b/i.test(text))
+  .map(sql).filter(text => /create\s+(or\s+replace\s+)?(table|function)\s+(if\s+not\s+exists\s+)?("?public"?\.)?"?ai_usage_/i.test(text))
 const DOPUNA = ['ai_usage_mark_uncertain(uuid)', 'ai_usage_prune()', 'ai_usage_release(uuid)', 'ai_usage_stats(uuid,date)']
 const ANA = '00000000-0000-4000-8000-000000000001'
 const LUKA = '00000000-0000-4000-8000-000000000002'
