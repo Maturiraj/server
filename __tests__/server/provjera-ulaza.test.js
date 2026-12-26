@@ -42,13 +42,13 @@ beforeEach(async () => {
 afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); await db.close() })
 
 describe('pretplata na obavijesti', () => {
-  const accepted = [good, 'https://updates.push.services.mozilla.com/wpush/v2/gAAAA', 'https://web.push.apple.com/QHx', 'https://wns2-par02p.notify.windows.com/w/?token=BQY%2ba']
+  const accepted = [good, 'https://updates.push.services.mozilla.com/wpush/v2/gAAAA', 'https://web.push.apple.com/QHx', 'https://wns2-par02p.notify.windows.com/w/?token=BQY%2ba', 'https://fcm.googleapis.com/a?x=/../b', 'https://fcm.googleapis.com/a?x={`|}\\y', 'https://fcm.googleapis.com/a?']
   const refused = [
     'http://fcm.googleapis.com/a', 'https://example.com/a', 'https://127.0.0.1/a', 'https://localhost/a', 'https://fcm.googleapis.com.example.com/a',
     'https://xfcm.googleapis.com/a', 'https://evilpush.apple.com/a', 'https://notify.windows.com/a', 'https://fcm.googleapis.com:8443/a',
     'https://u:p@fcm.googleapis.com/a', 'https://fcm.googleapis.com/', 'https://FCM.googleapis.com/a', ' https://fcm.googleapis.com/a',
     'https://fcm.googleapis.com/a#b', 'https://fcm.googleapis.com\\@example.com/a', 'https://fcm.googleapis.com/a b', 'https://fcm.googleapis.com/a\n',
-    'https://fcm.googleapis.com/a/../b', 'https://fcm.googleapis.com/..', `https://fcm.googleapis.com/${'a'.repeat(1100)}`, '',
+    'https://fcm.googleapis.com/a/../b', 'https://fcm.googleapis.com/..', 'https://fcm.googleapis.com/?x=1', 'https://fcm.googleapis.com/a?x="', 'https://fcm.googleapis.com/a?x=<', `https://fcm.googleapis.com/${'a'.repeat(1100)}`, '',
   ]
   it.each([...accepted.map(a => [a, true]), ...refused.map(a => [a, false])])('kod i baza jednako ocjenjuju %j → %s', async (endpoint, ok) => {
     expect(validEndpoint(endpoint)).toBe(ok)
@@ -73,10 +73,14 @@ describe('pretplata na obavijesti', () => {
   it('gasi se nestala i ona koja dugo ne uspijeva, a prolazni ispad je ne gasi', async () => {
     const [{ id }] = await add()
     const result = async outcome => (await as('service_role', 'select public.record_push_result($1, $2) active', [id, outcome]))[0].active
-    for (let n = 0; n < 6; n++) expect(await result('failed')).toBe(true)
+    const later = days => db.exec(`update push_subscriptions set failed_since = failed_since - interval '${days} days', last_failed_on = last_failed_on - ${days}`)
+    // Osam obavijesti u jednom ispadu je jedan neuspješan dan, i kad se ispad ponovi.
+    for (let n = 0; n < 8; n++) expect(await result('failed')).toBe(true)
+    await later(20)
+    expect(await result('failed')).toBe(true)
+    expect(await rows('select failed_count from push_subscriptions where id = $1', [id])).toEqual([{ failed_count: 2 }])
     expect(await result('sent')).toBe(true)
-    for (let n = 0; n < 4; n++) await result('failed')
-    await db.exec(`update push_subscriptions set failed_since = now() - interval '15 days' where failed_count > 0`)
+    for (let n = 0; n < 4; n++) { expect(await result('failed')).toBe(true); await later(4) }
     expect(await result('failed')).toBe(false)
     await db.query('update push_subscriptions set active = true where id = $1', [id])
     expect(await result('failed')).toBe(true)
@@ -121,5 +125,19 @@ describe('granica po ključu', () => {
     mocks.rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'x' } })
     expect((await checkRateLimitByKey('k', 'g2', 3000)).limited).toBe(false)
     expect((await checkRateLimitByKey('k', 'g2', 3000)).limited).toBe(true)
+  })
+  it('memorija procesa je ograničena i dok baza radi, a aktivni ključ ostaje', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.rpc.mockResolvedValue({ data: 0, error: null })
+    await checkRateLimitByKey('stalni', 'g3', 60_000)
+    await checkRateLimitByKey('stari', 'g3', 60_000)
+    for (let n = 0; n < 5000; n++) {
+      if (n === 2500) { vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 }); await checkRateLimitByKey('stalni', 'g3', 60_000) }
+      await checkRateLimitByKey('k' + n, 'g3', 60_000)
+    }
+    mocks.rpc.mockResolvedValue({ data: null, error: { code: '42883', message: 'x' } })
+    expect((await checkRateLimitByKey('stalni', 'g3', 60_000)).limited).toBe(true)
+    expect((await checkRateLimitByKey('stari', 'g3', 60_000)).limited).toBe(false)
+    vi.useRealTimers()
   })
 })

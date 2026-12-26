@@ -32,6 +32,14 @@ function memoryBucket(route: string): Map<string, number> {
   return bucket;
 }
 
+// Ključeva bez računa može biti neograničeno mnogo; najdulje nekorišteni izlaze prvi.
+const MAX_MEMORY_KEYS = 5000;
+function remember(bucket: Map<string, number>, userId: string, ts: number): void {
+  bucket.delete(userId);
+  bucket.set(userId, ts);
+  if (bucket.size > MAX_MEMORY_KEYS) bucket.delete(bucket.keys().next().value as string);
+}
+
 // Sinkrono (read + set u istom ticku) => atomično unutar procesa.
 function memoryCheck(route: string, userId: string, windowMs: number): RateLimitResult {
   const bucket = memoryBucket(route);
@@ -41,9 +49,7 @@ function memoryCheck(route: string, userId: string, windowMs: number): RateLimit
   if (elapsed < windowMs) {
     return { limited: true, retryAfterSec: Math.ceil((windowMs - elapsed) / 1000) };
   }
-  bucket.set(userId, now);
-  // Ključeva bez računa može biti neograničeno mnogo; najstariji izlaze prvi.
-  if (bucket.size > 5000) bucket.delete(bucket.keys().next().value as string);
+  remember(bucket, userId, now);
   return { limited: false, retryAfterSec: 0 };
 }
 
@@ -52,7 +58,7 @@ function memoryCheck(route: string, userId: string, windowMs: number): RateLimit
 function memoryTouch(route: string, userId: string, ts: number): void {
   const bucket = memoryBucket(route);
   const last = bucket.get(userId) ?? 0;
-  if (ts > last) bucket.set(userId, ts);
+  if (ts > last) remember(bucket, userId, ts);
 }
 
 // Postgres kodovi kad migracija nije pokrenuta.

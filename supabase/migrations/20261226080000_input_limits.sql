@@ -46,8 +46,8 @@ grant execute on function public.rate_limit_key_try(text, text, integer) to serv
 create function public.push_endpoint_valid(p text) returns boolean
 language sql immutable parallel safe set search_path = pg_catalog as $$
   select coalesce(length(p) <= 1024
-    and p ~ '^https://(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)+notify\.windows\.com)/[]!$%&''()*+,./0-9:;=?@A-Z[^_a-z|~-]+$'
-    and p !~ '/\.{1,2}(/|\?|$)', false)
+    and p ~ '^https://(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)+notify\.windows\.com)/[]!$%&''()*+,./0-9:;=@A-Z[^_a-z|~-]+(\?[]!$%&()*+,./0-9:;=?@A-Z[\\^_`a-z{|}~-]*)?$'
+    and split_part(p, '?', 1) !~ '/\.{1,2}(/|$)', false)
 $$;
 
 -- Nekomprimirani P-256 ključ (prvi bajt 4) i tajna od 16 bajtova.
@@ -64,7 +64,8 @@ $$;
 
 alter table public.push_subscriptions
   add column if not exists failed_count integer not null default 0,
-  add column if not exists failed_since timestamptz;
+  add column if not exists failed_since timestamptz,
+  add column if not exists last_failed_on date;
 
 -- Stari zapisi: NOT VALID ih ostavlja u tablici, ali bi svaka kasnija izmjena pala.
 -- Zato se neispravni prvo ugase. Nakon objave:
@@ -82,26 +83,28 @@ alter table public.push_subscriptions add constraint push_subscriptions_input_va
 
 -- 'sent'   uspjeh poništava brojač
 -- 'gone'   push servis kaže da pretplate više nema
--- 'failed' gasi se tek nakon pet neuspjeha kroz najmanje 14 dana, da je ne ugasi
---          prolazni ispad servisa
+-- 'failed' broji se jednom dnevno, a gasi nakon pet neuspješnih dana bez uspjeha
+--          kroz najmanje 14 dana, da je ne ugasi prolazni ispad servisa
 create function public.record_push_result(p_id uuid, p_outcome text) returns boolean
 language plpgsql security definer set search_path = pg_catalog as $$
 declare
   v_active boolean;
+  v_today  date := (now() at time zone 'UTC')::date;
 begin
   if p_outcome is null or p_outcome not in ('sent', 'gone', 'failed') then raise exception 'PUSH_OUTCOME_INVALID'; end if;
   update public.push_subscriptions s set
     last_sent_at = case when p_outcome = 'sent' then now() else s.last_sent_at end,
     active = case
       when p_outcome = 'gone' then false
-      when p_outcome = 'failed' and s.failed_count + 1 >= 5 and s.failed_since <= now() - interval '14 days' then false
+      when p_outcome = 'failed' and s.last_failed_on is distinct from v_today and s.failed_count + 1 >= 5 and s.failed_since <= now() - interval '14 days' then false
       else s.active end,
-    failed_count = case when p_outcome = 'failed' then s.failed_count + 1 else 0 end,
-    failed_since = case when p_outcome = 'failed' then coalesce(s.failed_since, now()) end
+    failed_count = case when p_outcome = 'failed' then s.failed_count + (s.last_failed_on is distinct from v_today)::int else 0 end,
+    failed_since = case when p_outcome = 'failed' then coalesce(s.failed_since, now()) end,
+    last_failed_on = case when p_outcome = 'failed' then v_today end
   where s.id = p_id returning s.active into v_active;
   -- Ponovna prijava istog uređaja kreće od nule.
   if v_active = false then
-    update public.push_subscriptions s set failed_count = 0, failed_since = null where s.id = p_id;
+    update public.push_subscriptions s set failed_count = 0, failed_since = null, last_failed_on = null where s.id = p_id;
   end if;
   return v_active;
 end $$;
