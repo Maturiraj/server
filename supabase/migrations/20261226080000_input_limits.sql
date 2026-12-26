@@ -111,4 +111,31 @@ end $$;
 revoke all on function public.record_push_result(uuid, text) from public, anon, authenticated;
 grant execute on function public.record_push_result(uuid, text) to service_role;
 
+-- Pretplata gosta: provjera vlasništva i upis u jednoj naredbi, da dva istodobna
+-- zahtjeva za istu novu adresu ne prođu oba. Vlasnik je onaj tko ima iste ključeve.
+-- 'ok'; 'refused' = adresa pripada drugome; 'unknown_studij' = studij ne postoji
+create function public.save_guest_push(
+  p_session_id text, p_endpoint text, p_p256dh text, p_auth_key text,
+  p_studij_ids text[], p_platform text, p_user_agent text
+) returns text
+language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  v_studiji text[] := array(select distinct i from unnest(p_studij_ids) i order by i);
+begin
+  if nullif(p_session_id, '') is null then raise exception 'PUSH_SESSION_REQUIRED'; end if;
+  if exists (select 1 from unnest(v_studiji) i where not exists (select 1 from public.studiji t where t.id = i)) then
+    return 'unknown_studij';
+  end if;
+
+  insert into public.push_subscriptions as s (session_id, endpoint, p256dh, auth_key, studij_ids, platform, user_agent, active)
+  values (p_session_id, p_endpoint, p_p256dh, p_auth_key, v_studiji, p_platform, left(p_user_agent, 512), true)
+  on conflict (endpoint) do update
+    set session_id = excluded.session_id, studij_ids = excluded.studij_ids, platform = excluded.platform,
+        user_agent = excluded.user_agent, active = true, failed_count = 0, failed_since = null, last_failed_on = null
+    where s.p256dh = excluded.p256dh and s.auth_key = excluded.auth_key;
+  return case when found then 'ok' else 'refused' end;
+end $$;
+revoke all on function public.save_guest_push(text, text, text, text, text[], text, text) from public, anon, authenticated;
+grant execute on function public.save_guest_push(text, text, text, text, text[], text, text) to service_role;
+
 commit;

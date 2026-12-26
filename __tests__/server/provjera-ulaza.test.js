@@ -33,6 +33,7 @@ beforeEach(async () => {
     create function auth.uid() returns uuid language sql stable as $f$ select nullif(current_setting('test.uid', true), '')::uuid $f$;
     create function public.tg_set_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;`)
   await db.exec(sql('20260420000007_push_subscriptions.sql'))
+  await db.exec(`create table studiji (id text primary key); insert into studiji values ('m'), ('n')`)
   await db.exec(sql('20260718000001_fix_push_rls.sql'))
   await db.exec(`grant select, insert, update, delete on push_subscriptions to authenticated;
     insert into push_subscriptions (session_id, endpoint, p256dh, auth_key) values ('stari', 'https://stara.test/a', 'x', 'y'), ('dobar', '${good}/stari', '${p256dh}', '${auth}');`)
@@ -86,6 +87,35 @@ describe('pretplata na obavijesti', () => {
     expect(await result('failed')).toBe(true)
     expect(await result('gone')).toBe(false)
     await expect(as('authenticated', `select public.record_push_result('${id}', 'gone')`)).rejects.toThrow(/permission denied/)
+  })
+})
+
+describe('pretplata gosta', () => {
+  const other = createECDH('prime256v1').generateKeys('base64url')
+  const save = async (over = {}) => {
+    const a = { sid: 'g1', endpoint: good, p256dh, auth, studiji: ['m'], ...over }
+    return (await as('service_role', 'select public.save_guest_push($1, $2, $3, $4, $5, $6, $7) r', [a.sid, a.endpoint, a.p256dh, a.auth, a.studiji, 'desktop', 'x'.repeat(900)]))[0].r
+  }
+  const saved = async () => (await rows('select session_id, p256dh, studij_ids, active, length(user_agent) ua from push_subscriptions where endpoint = $1', [good]))
+  it('od istodobnih zahtjeva s različitim ključevima prolazi samo jedan', async () => {
+    const results = await Promise.all([save(), save({ sid: 'g2', p256dh: other }), save({ sid: 'g3', auth: 'Q'.repeat(22) })])
+    expect(results.sort()).toEqual(['ok', 'refused', 'refused'])
+    expect(await saved()).toHaveLength(1)
+  })
+  it('isti uređaj obnavlja svoj zapis, a drugi ga ne mijenja', async () => {
+    await save()
+    await db.exec(`update push_subscriptions set active = false, failed_count = 3 where session_id = 'g1'`)
+    expect(await save({ sid: 'g2', p256dh: other, studiji: ['n'] })).toBe('refused')
+    expect(await saved()).toMatchObject([{ session_id: 'g1', studij_ids: ['m'], active: false }])
+    expect(await save({ sid: 'g4', studiji: ['n', 'm', 'n'] })).toBe('ok')
+    expect(await saved()).toEqual([{ session_id: 'g4', p256dh, studij_ids: ['m', 'n'], active: true, ua: 512 }])
+  })
+  it('odbija nepostojeći studij, neispravan ulaz i klijentski poziv', async () => {
+    expect(await save({ studiji: ['m', 'x'] })).toBe('unknown_studij')
+    expect(await save({ studiji: null })).toBe('ok')
+    await expect(save({ endpoint: 'https://example.com/a' })).rejects.toThrow(/input_valid/)
+    await expect(save({ sid: '' })).rejects.toThrow('PUSH_SESSION_REQUIRED')
+    await expect(as('anon', `select public.save_guest_push('a', 'b', 'c', 'd', '{}', 'e', 'f')`)).rejects.toThrow(/permission denied/)
   })
 })
 
