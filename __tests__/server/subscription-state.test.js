@@ -68,12 +68,13 @@ describe('stanje pretplate', () => {
     expect(await profile()).toEqual({ plan_type: null, pro_expires_at: null })
     expect(await cancel('nepoznata')).toBe(false)
   })
-  describe.each([['active'], ['active', 'trialing']])('uz jedinstveni indeks za status %s %s', (...statuses) => {
-    beforeAll(() => db.exec(`create unique index subscriptions_one_active_plan_per_user_idx on public.subscriptions (user_id, plan)
-      where status in (${statuses.map(s => `'${s}'`)})`))
+  // Prvi je oblik indeksa na postojećoj bazi, drugi je stroži.
+  describe.each(['user_id, plan, status', 'user_id, plan'])('uz jedinstveni indeks (%s)', columns => {
+    beforeAll(() => db.exec(`create unique index subscriptions_one_active_plan_per_user_idx on public.subscriptions (${columns})
+      where status in ('active', 'trialing')`))
     afterAll(() => db.exec('drop index public.subscriptions_one_active_plan_per_user_idx'))
     const state = async () => Object.fromEntries((await rows('select stripe_subscription_id id, status, held_status from subscriptions'))
-      .map(r => [r.id, r.held_status ? `čeka:${r.held_status}` : r.status]))
+      .map(r => [r.id, r.status === 'held' ? `čeka:${r.held_status}` : r.status]))
     const daysLeft = async () => Math.round(((await profile()).pro_expires_at - Date.now()) / 86400_000)
 
     it('nova pretplata istog plana zamjenjuje staru, i kad događaji stignu obratno', async () => {
@@ -96,6 +97,13 @@ describe('stanje pretplate', () => {
       expect(await state()).toEqual({ stara: 'inactive', nova: 'inactive' })
       expect((await profile()).plan_type).toBeNull()
     })
+    it('probna koja prelazi u plaćenu ne sudara se s drugom aktivnom', async () => {
+      await apply('a', 'pro', 'active', 30)
+      await apply('b', 'pro', 'trialing', 10)
+      await apply('b', 'pro', 'active', 40)
+      expect(await state()).toEqual({ a: 'čeka:active', b: 'active' })
+      expect(await daysLeft()).toBe(40)
+    })
     it('neplaćena nova pretplata ne zatvara staru, a stara koja prestane ne vraća se', async () => {
       await apply('stara', 'pro', 'active', 10)
       expect(await apply('nova', 'pro', 'incomplete', 30)).toBe('pro')
@@ -113,6 +121,13 @@ describe('stanje pretplate', () => {
       expect(await apply('b', 'starter', 'active', 40)).toBe('starter')
       expect(await state()).toEqual({ a: 'čeka:active', b: 'active', l: 'active' })
     })
+    it('izravan upis drugog statusa poništava čekanje', async () => {
+      await apply('stara', 'pro', 'active', 10); await apply('nova', 'pro', 'active', 30)
+      await db.exec(`update subscriptions set status = 'past_due' where stripe_subscription_id = 'stara'`)
+      await cancel('nova')
+      expect(await state()).toEqual({ stara: 'past_due', nova: 'inactive' })
+      expect((await profile()).plan_type).toBeNull()
+    })
     it('jednak istek i pretplate bez isteka ostavljaju točno jednu aktivnu', async () => {
       for (const id of ['a', 'b', 'c']) await apply(id, 'pro', 'active', null)
       expect(Object.values(await state()).sort()).toEqual(['active', 'čeka:active', 'čeka:active'])
@@ -127,6 +142,16 @@ describe('stanje pretplate', () => {
     await expect(apply('a', 'starter', 'active', 30, LUKA)).rejects.toThrow('BILLING_OWNER_MISMATCH')
     expect(await rows('select user_id, plan from subscriptions')).toEqual([{ user_id: ANA, plan: 'pro' }])
     expect((await profile(LUKA)).plan_type).toBeNull()
+  })
+  it('svaka funkcija prvo zaključava profil', async () => {
+    // PGlite ima jednu vezu, pa se zaključavanje provjerava u tijelu funkcije.
+    const fns = await rows(`select proname, prosrc from pg_proc where proname in ('refresh_profile_plan', 'apply_subscription_state', 'deactivate_subscription')`)
+    expect(fns).toHaveLength(3)
+    for (const { proname, prosrc } of fns) {
+      const lock = prosrc.search(/from public\.profiles p where p\.id = \w+ for update/)
+      expect(lock, proname).toBeGreaterThan(-1)
+      expect(prosrc.search(/insert into|update public\./), proname).toBeGreaterThan(lock)
+    }
   })
   it('poziva ih samo poslužitelj', async () => {
     const fns = ['refresh_profile_plan(uuid)', 'apply_subscription_state(uuid,text,text,text,text,timestamptz)', 'deactivate_subscription(text)']

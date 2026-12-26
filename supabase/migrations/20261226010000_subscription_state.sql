@@ -10,8 +10,9 @@
 -- li primljeno stanje najnovije.
 --
 -- Po korisniku i planu vrijedi najviše jedna aktivna pretplata: ona s najkasnijim
--- istekom. Ostale koje Stripe i dalje vodi kao aktivne upisuju se kao inactive, a
--- njihov Stripe status čuva held_status, pa preuzimaju plan čim prva prestane.
+-- istekom. Ostale koje Stripe i dalje vodi kao aktivne imaju status held, a njihov
+-- Stripe status čuva held_status, pa preuzimaju plan čim prva prestane. Čeka samo
+-- redak sa statusom held: svaki drugi upis statusa poništava čekanje.
 -- Ishod zato ne ovisi o redoslijedu kojim Stripe događaji stignu.
 begin;
 
@@ -33,15 +34,15 @@ begin
 
   -- Prvo se zatvara višak pretplata, tek zatim otvara odabrana: obratnim redom
   -- bi na trenutak postojale dvije aktivne.
-  update public.subscriptions s set held_status = s.status, status = 'inactive'
+  update public.subscriptions s set held_status = s.status, status = 'held'
   where s.user_id = p_user_id and s.status in ('active', 'trialing') and s.id <> (
     select b.id from public.subscriptions b
-    where b.user_id = p_user_id and b.plan = s.plan and (b.status in ('active', 'trialing') or b.held_status is not null)
+    where b.user_id = p_user_id and b.plan = s.plan and b.status in ('active', 'trialing', 'held')
     order by b.current_period_end desc nulls first, b.id limit 1);
   update public.subscriptions s set status = s.held_status, held_status = null
-  where s.user_id = p_user_id and s.held_status is not null and s.id = (
+  where s.user_id = p_user_id and s.status = 'held' and s.id = (
     select b.id from public.subscriptions b
-    where b.user_id = p_user_id and b.plan = s.plan and (b.status in ('active', 'trialing') or b.held_status is not null)
+    where b.user_id = p_user_id and b.plan = s.plan and b.status in ('active', 'trialing', 'held')
     order by b.current_period_end desc nulls first, b.id limit 1);
 
   select s.plan, s.current_period_end into v_plan, v_expires
@@ -83,7 +84,7 @@ begin
   -- Aktivna se upisuje kao pričuvna; refresh_profile_plan bira koja vrijedi.
   insert into public.subscriptions as s
     (user_id, plan, status, held_status, stripe_customer_id, stripe_subscription_id, current_period_end, updated_at)
-  values (p_user_id, p_plan, case when v_held is null then p_status else 'inactive' end, v_held, p_customer_id, p_subscription_id, p_period_end, now())
+  values (p_user_id, p_plan, case when v_held is null then p_status else 'held' end, v_held, p_customer_id, p_subscription_id, p_period_end, now())
   on conflict (stripe_subscription_id) do update
     set plan = excluded.plan, status = excluded.status, held_status = excluded.held_status,
         stripe_customer_id = excluded.stripe_customer_id,
