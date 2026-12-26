@@ -27,7 +27,7 @@ beforeEach(async () => {
 afterEach(() => db.close())
 
 describe('prava za spremljene usporedbe', () => {
-  const migrate = () => db.exec(sql('20261226100000_compare_sets_access.sql'))
+  const migrate = () => db.exec(sql('20261231010000_compare_sets_access.sql'))
 
   it('korisnik čita i briše samo svoje, a zapisi od prije ostaju', async () => {
     await migrate()
