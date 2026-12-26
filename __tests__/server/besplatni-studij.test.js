@@ -49,6 +49,13 @@ describe('javni popis studija', () => {
     expect(missing).toEqual(['created_at', 'gradivo', 'opis', 'prag_2023', 'prag_2024', 'prag_2025', 'updated_at'])
     expect(mine).toEqual(old.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !missing.includes(k)))))
   })
+  it('čita s pravima onoga tko pita i daje samo čitanje, a izbor ima uključen RLS', async () => {
+    expect((await db.query(`select relname, reloptions, relrowsecurity rls from pg_class where relname in ('studiji_javno', 'free_study_choice') order by 1`)).rows).toEqual([
+      { relname: 'free_study_choice', reloptions: null, rls: true }, { relname: 'studiji_javno', reloptions: ['security_invoker=true'], rls: false }])
+    expect((await db.query(`select grantee::text r, string_agg(privilege_type, ',') p from information_schema.role_table_grants
+      where table_name = 'studiji_javno' and grantee in ('anon', 'authenticated', 'service_role') group by 1 order by 1`)).rows)
+      .toEqual(['anon', 'authenticated', 'service_role'].map(r => ({ r, p: 'SELECT' })))
+  })
   it('stara verzija aplikacije čita kao prije', async () => {
     for (const role of ['anon', 'authenticated']) {
       expect((await as(db, role, 'select prag from pragovi where prag is not null')).length).toBeGreaterThan(0)
