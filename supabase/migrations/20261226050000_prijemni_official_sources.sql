@@ -61,7 +61,9 @@ do $$
 begin
   -- Isti pogled, samo s uvjetom: popis kolona ostaje onaj iz postojeće baze.
   if pg_get_viewdef('public.studiji_view'::regclass) not like '%u_natjecaju%' then
-    execute 'create or replace view public.studiji_view as '
+    -- Bez with (…) bi se izgubile postavke pogleda, npr. security_invoker.
+    execute 'create or replace view public.studiji_view'
+      || coalesce((select ' with (' || array_to_string(c.reloptions, ', ') || ')' from pg_class c where c.oid = 'public.studiji_view'::regclass), '') || ' as '
       || rtrim(pg_get_viewdef('public.studiji_view'::regclass), E'; \n') || ' where s.u_natjecaju';
   end if;
 end $$;
