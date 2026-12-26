@@ -12,7 +12,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import * as Sentry from 'npm:@sentry/deno'
-import { diffThreshold } from './diff.ts'
+import { diffFromQuery } from './diff.ts'
 
 // Initialise Sentry — set SENTRY_DSN in Supabase secrets:
 //   supabase secrets set SENTRY_DSN=https://xxx@oXXX.ingest.sentry.io/YYY
@@ -140,16 +140,14 @@ async function computeDiff(
 ): Promise<DiffResult> {
   if (!studijId) return { status: 'unmatched' }
 
-  const { data: existing, error } = await supabase
+  const existing = await supabase
     .from('pragovi')
     .select('prag, prijavljenih, upisanih')
     .eq('studij_id', studijId)
     .eq('godina', row.godina)
     .maybeSingle()
 
-  // Neuspjelo čitanje nije isto što i prag koji ne postoji.
-  if (error) throw new Error(`pragovi: ${error.message}`)
-  return diffThreshold(existing, row)
+  return diffFromQuery(existing, row)
 }
 
 // ─── Handler ──────────────────────────────────────────────────────────────────

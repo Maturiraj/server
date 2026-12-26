@@ -21,3 +21,11 @@ export function diffThreshold(existing: ThresholdValues | null | undefined, row:
   }
   return Object.keys(delta).length > 0 ? { status: 'changed', delta } : { status: 'unchanged' }
 }
+
+/** Isto, iz odgovora baze. Neuspjelo čitanje nije isto što i prag koji ne postoji, pa prekida uvoz. */
+export function diffFromQuery(
+  result: { data: ThresholdValues | null; error: { message: string } | null }, row: ThresholdValues
+): ThresholdDiff {
+  if (result.error) throw new Error(`pragovi: ${result.error.message}`)
+  return diffThreshold(result.data, row)
+}

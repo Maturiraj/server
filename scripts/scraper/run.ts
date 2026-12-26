@@ -9,7 +9,7 @@ import { randomUUID } from 'crypto'
 import { azvoSource } from './sources/azvo'
 import { mefSource } from './sources/mef'
 import { matchScrapedRow, loadStudijiForMatching } from './match'
-import { diffThreshold } from '../../supabase/functions/scrape-azvo/diff'
+import { diffFromQuery } from '../../supabase/functions/scrape-azvo/diff'
 import type { ScraperSource, ScrapedRow } from './sources/types'
 import type { ScraperDatabase } from './db-types'
 
@@ -56,16 +56,14 @@ async function computeDiff(
 ): Promise<DiffResult> {
   if (!studijId) return { status: 'unmatched' }
 
-  const { data: existing, error } = await supabase
+  const existing = await supabase
     .from('pragovi')
     .select('prag, prijavljenih, upisanih')
     .eq('studij_id', studijId)
     .eq('godina', row.godina)
     .maybeSingle()
 
-  // Neuspjelo čitanje nije isto što i prag koji ne postoji.
-  if (error) throw new Error(`pragovi: ${error.message}`)
-  return diffThreshold(existing, row)
+  return diffFromQuery(existing, row)
 }
 
 export async function runScraper(sourceKey: string, triggeredBy = 'cron') {
