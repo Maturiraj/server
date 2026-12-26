@@ -31,6 +31,10 @@ export async function GET(request) {
     return NextResponse.json({ error: 'Interna greška.' }, { status: 500 })
   }
 
+  // Dnevni termin vraća i istekle rezervacije AI potrošnje; neuspjeh ne zaustavlja arhiviranje.
+  const { error: usageErr } = await supabase.rpc('ai_usage_expire')
+  if (usageErr) console.error('[archive-expired-targets] rezervacije:', usageErr.code)
+
   if (!expired?.length) {
     return NextResponse.json({ archived: 0, message: 'Nothing to archive' })
   }
