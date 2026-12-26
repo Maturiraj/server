@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const sql = file => readFileSync('supabase/migrations/' + file, 'utf8')
 const ANA = '00000000-0000-4000-8000-000000000001'
-const SUBJECTS = ['hrv', 'pov', 'geo', 'bio', 'kem', 'fiz', 'soc', 'psi', 'pig', 'fil', 'inf', 'eti', 'vje', 'gla']
+const SUBJECTS = ['hrv', 'mat', 'eng', 'pov', 'geo', 'bio', 'kem', 'fiz', 'soc', 'psi', 'pig', 'fil', 'inf', 'eti', 'vje', 'gla']
 
 let db
 beforeEach(async () => {
@@ -31,7 +31,7 @@ it.each(Object.keys(insert))('%s prima sve predmete igre i ništa drugo', async 
   await db.exec(sql('20261226140000_game_subjects.sql'))
   await db.exec(sql('20261226140000_game_subjects.sql'))
   for (const s of SUBJECTS.slice(1)) await insert[table](s)
-  for (const s of ['mat', '', 'HRV']) await expect(insert[table](s), s).rejects.toThrow(/subject_id_check/)
+  for (const s of ['log', '', 'HRV']) await expect(insert[table](s), s).rejects.toThrow(/subject_id_check/)
   expect((await db.query(`select subject_id s from ${table}`)).rows.map(r => r.s).sort()).toEqual([...SUBJECTS].sort())
 })
 it('ostala ograničenja ostaju, a zatečeno drukčijeg naziva se zamjenjuje', async () => {

@@ -17,7 +17,7 @@ begin
       execute format('alter table %s drop constraint %I', v_table, v_name);
     end loop;
     execute format(
-      'alter table %s add constraint %I check (subject_id in (''hrv'', ''pov'', ''geo'', ''bio'', ''kem'', ''fiz'', ''soc'', ''psi'', ''pig'', ''fil'', ''inf'', ''eti'', ''vje'', ''gla''))',
+      'alter table %s add constraint %I check (subject_id in (''hrv'', ''mat'', ''eng'', ''pov'', ''geo'', ''bio'', ''kem'', ''fiz'', ''soc'', ''psi'', ''pig'', ''fil'', ''inf'', ''eti'', ''vje'', ''gla''))',
       v_table, (select relname from pg_class where oid = v_table) || '_subject_id_check');
   end loop;
 end $$;
