@@ -26,6 +26,7 @@ beforeAll(async () => {
   `)
   for (const file of readdirSync(dir).filter(f => f.endsWith('.sql') && f < THIS).sort()) await db.exec(sql(file))
   before = await columns()
+  await db.exec('alter view studiji_view set (security_invoker = true)')
   await db.exec(`
     insert into auth.users (id) values ('${ANA}');
     insert into user_target_studiji (user_id, studij_id) values ('${ANA}', 'mef_zg__medlab'), ('${ANA}', 'mef_zg__medicina');
@@ -42,6 +43,9 @@ describe('prijemni prema službenim izvorima', () => {
       ['adu__dramaturgija', 716.9], ['adu__gluma', 703.6], ['adu__reziija', 533.2], ['afz__arhitektura', 642.7],
       ['kif__kineziologija', 468.2], ['medri__dentalna', 651.5], ['medri__medicina', 621.9],
       ['mef_zg__medicina', 654.3], ['sfzg__dentalna', 714], ['vef__vet', 503.6]])
+  })
+  it('postavke pogleda ostaju', async () => {
+    expect(await rows(`select reloptions from pg_class where oid = 'studiji_view'::regclass`)).toEqual([{ reloptions: ['security_invoker=true'] }])
   })
   it('ručno potvrđena vrijednost ostaje', async () => {
     expect(await rows(`select prag from pragovi where studij_id = 'afz__arhitektura' and godina = 2024`)).toEqual([{ prag: '640' }])
