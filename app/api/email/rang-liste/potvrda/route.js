@@ -1,0 +1,24 @@
+import { createAdminClient } from '@/lib/supabase/admin'
+import { hashToken, isToken, page } from '@/lib/email/rangListe'
+
+const invalid = () => page('Poveznica ne vrijedi', '<p>Istekla je ili nije potpuna. Prijavi se ponovno u kalkulatoru.</p>', 400)
+
+// GET samo prikazuje gumb: provjere poveznica u emailu otvaraju GET i ne smiju
+// potvrditi prijavu umjesto osobe.
+export async function GET(request) {
+  const token = new URL(request.url).searchParams.get('token')
+  if (!isToken(token)) return invalid()
+  return page('Potvrdi obavijest', `<p>Javit ćemo ti jednom, kad rang-liste budu objavljene.</p>
+<form method="post"><input type="hidden" name="token" value="${token}"><button style="padding:12px 20px;border:0;border-radius:10px;background:#4b7bff;color:#fff;font-size:16px">Potvrđujem</button></form>`)
+}
+
+export async function POST(request) {
+  const token = (await request.formData().catch(() => null))?.get('token')
+  if (!isToken(token)) return invalid()
+  const { data, error } = await createAdminClient().rpc('confirm_rank_list_subscription', { p_token_hash: hashToken(token) })
+  if (error) {
+    console.error('[rang-liste] potvrda:', error.message)
+    return page('Potvrda nije uspjela', '<p>Pokušaj ponovno za nekoliko minuta.</p>', 500)
+  }
+  return data ? page('Prijava je potvrđena', '<p>Javit ćemo ti čim rang-liste budu objavljene.</p>') : invalid()
+}
