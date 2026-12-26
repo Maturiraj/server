@@ -8,8 +8,10 @@ import { GET } from '@/app/api/cron/medicinar/archive-expired-targets/route'
 
 const sql = file => readFileSync('supabase/migrations/' + file, 'utf8')
 // Evidencija se traži po sadržaju, jer se ime njezine migracije može promijeniti.
-const evidencija = readdirSync('supabase/migrations').filter(f => f.endsWith('.sql') && f < '20261226155000').sort()
-  .map(sql).filter(text => /create\s+(or\s+replace\s+)?(table|function)\s+(if\s+not\s+exists\s+)?("?public"?\.)?"?ai_usage_/i.test(text))
+// Počinje migracijom koja stvara ai_usage_monthly; starije ne pripadaju ovoj evidenciji.
+const stvara = ime => new RegExp(String.raw`create\s+(or\s+replace\s+)?(table|function)\s+(if\s+not\s+exists\s+)?("?public"?\.)?"?${ime}`, 'i')
+const ranije = readdirSync('supabase/migrations').filter(f => f.endsWith('.sql') && f < '20261226155000').sort().map(sql)
+const evidencija = ranije.slice(ranije.findIndex(text => stvara('ai_usage_monthly\\b').test(text))).filter(text => stvara('ai_usage_').test(text))
 const DOPUNA = ['ai_usage_mark_uncertain(uuid)', 'ai_usage_prune()', 'ai_usage_release(uuid)', 'ai_usage_stats(uuid,date)']
 const ANA = '00000000-0000-4000-8000-000000000001'
 const LUKA = '00000000-0000-4000-8000-000000000002'
