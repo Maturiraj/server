@@ -76,6 +76,28 @@ it('raskida i obiteljsku vezu, samo s odabranim roditeljem, a zajednički plan o
   await expect(val(MAMA, `select public.respond_to_family_invite($1, 'accept')`, [stari])).rejects.toThrow('FAMILY_INVITE_INVALID')
   expect(await vidi(MAMA)).toBe(0)
 })
+it('dvije veze s istim roditeljem prikazuju se i raskidaju kao jedna', async () => {
+  await pozivEpostom(MAMA)
+  await db.exec(`update auth.users set email = 'novi@test.hr' where id = '${DIJETE}'`)
+  await kao(db, 'authenticated', MAMA, `insert into parent_children (parent_id, child_email) values ($1, 'novi@test.hr')`, [MAMA])
+  const [{ id: drugi }] = await kao(db, 'authenticated', DIJETE, `select id from parent_children where status = 'pending'`)
+  await kao(db, 'authenticated', DIJETE, `select * from public.respond_to_parent_invitation_v2($1, 'accept')`, [drugi])
+  expect(await vidi(MAMA)).toBe(2)
+  const links = await veze(DIJETE)
+  expect(links).toHaveLength(1)
+  expect(await raskini(DIJETE, links[0].id)).toBe(true)
+  expect(await vidi(MAMA)).toBe(0)
+})
+it('ne dira pozive drugih, ni pozive koji nisu za roditelja ili nisu na čekanju', async () => {
+  const link = await pozivEpostom(MAMA)
+  const familija = '10000000-0000-4000-8000-000000000001'
+  await db.exec(`insert into family_accounts (id, created_by) values ('${familija}', '${STRANAC}');
+    insert into family_invites (family_id, created_by, role, token_hash, status) values
+      ('${familija}', '${STRANAC}', 'parent', 'tudji', 'pending'), ('${familija}', '${DIJETE}', 'student', 'ucenik', 'pending'),
+      ('${familija}', '${DIJETE}', 'parent', 'prihvacen', 'accepted'), ('${familija}', '${DIJETE}', 'parent', 'moj', 'pending')`)
+  expect(await raskini(DIJETE, link)).toBe(true)
+  expect((await db.query('select token_hash t from family_invites order by 1')).rows.map(r => r.t)).toEqual(['prihvacen', 'tudji', 'ucenik'])
+})
 it('vezu može raskinuti samo učenik iz te veze', async () => {
   const link = await pozivEpostom(MAMA)
   for (const uid of [MAMA, STRANAC]) {
@@ -83,7 +105,10 @@ it('vezu može raskinuti samo učenik iz te veze', async () => {
     expect(await veze(uid)).toEqual([])
   }
   expect(await raskini(null, link)).toBe(false)
-  for (const role of ['anon', 'service_role']) await expect(raskini(DIJETE, link, role)).rejects.toThrow(/permission denied/)
+  for (const role of ['anon', 'service_role']) {
+    await expect(raskini(DIJETE, link, role)).rejects.toThrow(/permission denied/)
+    await expect(val(DIJETE, 'select public.get_my_parent_links()', [], role)).rejects.toThrow(/permission denied/)
+  }
   expect(await vidi(MAMA)).toBe(1)
 })
 it('poziv na čekanju nije veza, pa se ovdje ne vidi i ne briše', async () => {
