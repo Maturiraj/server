@@ -50,7 +50,7 @@ export async function POST(request) {
   const { predmet, izvor, zadatak, vrsta } = body
   const poruka = body.poruka ?? ''
   if (!SUBJECTS.has(predmet) || !SOURCES.includes(izvor)
-      || typeof zadatak !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(zadatak)
+      || typeof zadatak !== 'string' || !/^[A-Za-z0-9_.,:-]{1,120}$/.test(zadatak)
       || typeof vrsta !== 'string' || !Object.hasOwn(REASONS, vrsta) || typeof poruka !== 'string') {
     return fail(400, 'INVALID', 'Prijava nije ispravna.')
   }

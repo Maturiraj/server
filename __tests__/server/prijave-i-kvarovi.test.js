@@ -215,6 +215,10 @@ describe('baza', () => {
   it.each([{ s: 'MAT' }, { src: 'igra' }, { src: null }, { q: 'a b' }, { q: null }, { reason: 'x' }, { d: 'a'.repeat(301) }])('odbija %j', async over => {
     await expect(submit(over)).rejects.toThrow()
   })
+  it('prima oznaku podzadatka sa zarezom', async () => {
+    expect(await submit({ q: '2025_ljeto_A:35,1' })).toBe('ok')
+    expect((await prijavi(post({ predmet: 'mat', izvor: 'ispit', zadatak: '2025_ljeto_A:35,1', vrsta: 'drugo' }))).status).toBe(201)
+  })
   it('dnevna granica i rok čuvanja', async () => {
     await db.exec(`insert into game_question_reports (question_id, reason, status, created_at) values
       ('star', 'other', 'open', now() - interval '366 days'), ('rijesen', 'other', 'resolved', now() - interval '181 days'), ('otvoren', 'other', 'open', now() - interval '181 days')`)

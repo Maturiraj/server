@@ -24,7 +24,7 @@ create function public.submit_question_report(
 language plpgsql security definer set search_path = pg_catalog as $$
 begin
   if coalesce(p_source, '') not in ('ispit', 'skripta')
-     or coalesce(p_question, '') !~ '^[A-Za-z0-9_.:-]{1,120}$'
+     or coalesce(p_question, '') !~ '^[A-Za-z0-9_.,:-]{1,120}$'
      or length(p_details) > 300 then
     raise exception 'QUESTION_REPORT_INVALID' using errcode = '22023';
   end if;
