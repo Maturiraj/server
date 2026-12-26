@@ -231,10 +231,11 @@ declare
   v_known integer;
 begin
   if jsonb_typeof(p_sources) is distinct from 'object' then raise exception 'KB_SOURCES_INVALID' using errcode = '22023'; end if;
+  -- Uvoz izvora i ova provjera čekaju jedno drugo, da se ne blokiraju. Ova brava ide prva, a
+  -- spremanje i uvoz ne stavljati u istu transakciju.
+  perform pg_advisory_xact_lock_shared(hashtext('kb_index_tasks'));
   -- Istodobna priprema istog odgovora: druga čeka i zamjenjuje prvu.
   perform pg_advisory_xact_lock(hashtext('kb_answer'), hashtext(coalesce(p_task_id, p_subject || ' ' || p_question_key)));
-  -- Uvoz izvora i ova provjera čekaju jedno drugo, da se ne blokiraju.
-  perform pg_advisory_xact_lock_shared(hashtext('kb_index_tasks'));
   -- Zaključava izvore, da se gradivo ne promijeni između provjere i objave.
   select count(*) into v_known from (
     select 1 from public.kb_sources k join jsonb_each_text(p_sources) s on s.key = k.id
