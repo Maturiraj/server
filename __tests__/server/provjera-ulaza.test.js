@@ -11,14 +11,15 @@ import { validEndpoint, validKeys } from '@/app/utils/pushSubscription'
 
 const sql = file => readFileSync('supabase/migrations/' + file, 'utf8')
 const ME = '00000000-0000-4000-8000-000000000001'
+const OTHER = '00000000-0000-4000-8000-000000000002'
 const p256dh = createECDH('prime256v1').generateKeys('base64url')
 const auth = Buffer.alloc(16, 9).toString('base64url')
 const good = 'https://fcm.googleapis.com/fcm/send/abc:APA91-x_y'
 
 let db
 const rows = async (q, p) => (await db.query(q, p)).rows
-const as = async (role, q, p) => {
-  await db.exec(`set test.uid = '${ME}'; set role ${role}`)
+const as = async (role, q, p, uid = ME) => {
+  await db.exec(`set test.uid = '${uid}'; set role ${role}`)
   try { return await rows(q, p) } finally { await db.exec('reset role') }
 }
 const add = (over = {}, role = 'authenticated') => {
@@ -29,7 +30,7 @@ beforeEach(async () => {
   db = new PGlite()
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
     create schema auth; grant usage on schema auth to authenticated;
-    create table auth.users (id uuid primary key); insert into auth.users values ('${ME}');
+    create table auth.users (id uuid primary key); insert into auth.users values ('${ME}'), ('${OTHER}');
     create function auth.uid() returns uuid language sql stable as $f$ select nullif(current_setting('test.uid', true), '')::uuid $f$;
     create function public.tg_set_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;`)
   await db.exec(sql('20260420000007_push_subscriptions.sql'))
@@ -90,7 +91,7 @@ describe('pretplata na obavijesti', () => {
   })
 })
 
-describe('pretplata gosta', () => {
+describe('pretplata gosta i prijavljenog korisnika', () => {
   const other = createECDH('prime256v1').generateKeys('base64url')
   const save = async (over = {}) => {
     const a = { sid: 'g1', endpoint: good, p256dh, auth, studiji: ['m'], ...over }
@@ -122,6 +123,38 @@ describe('pretplata gosta', () => {
     await expect(save({ endpoint: 'https://example.com/a' })).rejects.toThrow(/input_valid/)
     await expect(save({ sid: '' })).rejects.toThrow('PUSH_SESSION_REQUIRED')
     await expect(as('anon', `select public.save_guest_push('a', 'b', 'c', 'd', '{}', 'e', 'f')`)).rejects.toThrow(/permission denied/)
+  })
+  const saveMine = async (over = {}, uid = ME) => {
+    const a = { endpoint: good, p256dh, auth, studiji: ['m'], ...over }
+    return (await as('authenticated', 'select public.save_my_push($1, $2, $3, $4, $5, $6) r', [a.endpoint, a.p256dh, a.auth, a.studiji, 'desktop', 'x'.repeat(900)], uid))[0].r
+  }
+  const owner = () => rows('select user_id, session_id, studij_ids, active, failed_count from push_subscriptions where endpoint = $1', [good])
+  it('gost → prijava → uključivanje: isti zapis prelazi korisniku, koji ga dalje sam mijenja i briše', async () => {
+    expect(await saveMine()).toBe('ok')
+    expect(await save()).toBe('ok')
+    await db.query('update push_subscriptions set active = false, failed_count = 2 where endpoint = $1', [good])
+    // Izravan upis, kakav je klijent dosad radio, RLS odbija.
+    await expect(as('authenticated', `insert into push_subscriptions (user_id, endpoint, p256dh, auth_key) values ($1, $2, $3, $4)
+      on conflict (endpoint) do update set user_id = excluded.user_id`, [ME, good, p256dh, auth])).rejects.toThrow(/row-level security/)
+    expect(await saveMine({ studiji: ['n', 'm', 'n'] })).toBe('ok')
+    expect(await owner()).toEqual([{ user_id: ME, session_id: null, studij_ids: ['m', 'n'], active: true, failed_count: 0 }])
+    expect(await as('authenticated', `update push_subscriptions set studij_ids = '{n}' where endpoint = $1 returning studij_ids`, [good])).toEqual([{ studij_ids: ['n'] }])
+    expect(await as('authenticated', 'delete from push_subscriptions where endpoint = $1 returning 1 x', [good])).toHaveLength(1)
+  })
+  it('drugi račun preuzima zapis samo s istim ključevima, a prijašnji ga više ne vidi', async () => {
+    await saveMine()
+    for (const keys of [{ p256dh: other }, { auth: 'Q'.repeat(22) }]) expect(await saveMine({ ...keys, studiji: ['n'] }, OTHER)).toBe('refused')
+    expect(await owner()).toMatchObject([{ user_id: ME, studij_ids: ['m'] }])
+    expect(await saveMine({}, OTHER)).toBe('ok')
+    expect(await owner()).toMatchObject([{ user_id: OTHER }])
+    expect(await as('authenticated', 'select 1 from push_subscriptions')).toEqual([])
+  })
+  it('korisniku vrijede iste provjere ulaza, a bez prijave nema upisa', async () => {
+    expect(await saveMine({ studiji: ['x'] })).toBe('unknown_studij')
+    for (const bad of [{ endpoint: 'https://example.com/a' }, { endpoint: good + '#a' }, { p256dh: 'abc' }, { auth: 'abc' }]) await expect(saveMine(bad)).rejects.toThrow(/input_valid/)
+    await expect(saveMine({}, '')).rejects.toThrow('PUSH_LOGIN_REQUIRED')
+    for (const role of ['anon', 'service_role']) await expect(as(role, `select public.save_my_push('a', 'b', 'c', '{}', 'e', 'f')`)).rejects.toThrow(/permission denied/)
+    expect(await owner()).toEqual([])
   })
 })
 
