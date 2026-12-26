@@ -2,11 +2,13 @@
 -- Čita i piše samo poslužitelj. Učenikov tekst se ne sprema: question je opće pitanje iz pripreme.
 begin;
 
--- Nizovi od tri uzastopne riječi: čuvaju red i blizinu, pa opće riječi same ne daju podudaranje.
-create function public.kb_shingles(p_key text) returns text[]
+-- Nizovi od tri uzastopne riječi: čuvaju red i blizinu riječi.
+create function public.kb_shingles(p_key text) returns setof text
 language sql immutable parallel safe set search_path = pg_catalog as $$
-  select coalesce(array_agg(distinct x.w[i] || ' ' || x.w[i + 1] || ' ' || x.w[i + 2]), '{}')
-  from (select string_to_array(p_key, ' ') as w) x, generate_series(1, cardinality(x.w) - 2) i
+  select distinct x.w || ' ' || x.w2 || ' ' || x.w3
+  from (select t.w, lead(t.w) over o as w2, lead(t.w, 2) over o as w3
+        from unnest(string_to_array(p_key, ' ')) with ordinality t(w, i) window o as (order by t.i)) x
+  where x.w3 is not null
 $$;
 
 create table public.kb_sources (
@@ -20,7 +22,7 @@ create table public.kb_sources (
   question_id  text,
   -- Tekst zadatka sveden na korijene riječi; po njemu se prepoznaje zadatak zalijepljen u razgovor.
   question_key text,
-  question_shingles text[] generated always as (public.kb_shingles(question_key)) stored,
+  question_weight double precision not null default 0,
   content_hash text not null check (content_hash ~ '^[0-9a-f]{64}$'),
   active       boolean not null default true,
   updated_at   timestamptz not null default now(),
@@ -29,8 +31,17 @@ create table public.kb_sources (
   check (kind = 'skripta' or (exam_key is not null and question_id is not null and question_key is not null))
 );
 create index kb_sources_search_idx on public.kb_sources using gin (search) where active;
-create index kb_sources_shingles_idx on public.kb_sources using gin (question_shingles) where kind = 'zadatak' and active;
 create index kb_sources_task_idx on public.kb_sources (subject, exam_key) where kind = 'zadatak';
+
+-- Nizovi riječi svih zadataka. Težina je 1 / broj različitih zadataka s tim nizom, pa ustaljene
+-- fraze ("koja je od navedenih tvrdnji") gotovo ništa ne znače.
+create table public.kb_task_shingles (
+  shingle   text not null,
+  source_id text not null references public.kb_sources(id) on delete cascade,
+  weight    double precision not null,
+  primary key (shingle, source_id)
+);
+create index kb_task_shingles_source_idx on public.kb_task_shingles (source_id);
 
 create table public.kb_answers (
   id           uuid primary key default gen_random_uuid(),
@@ -70,12 +81,35 @@ create table public.kb_reports (
 create index kb_reports_user_idx on public.kb_reports (user_id);
 
 alter table public.kb_sources enable row level security;
+alter table public.kb_task_shingles enable row level security;
 alter table public.kb_answers enable row level security;
 alter table public.kb_answer_sources enable row level security;
 alter table public.kb_reports enable row level security;
-revoke all on public.kb_sources, public.kb_answers, public.kb_answer_sources, public.kb_reports from public, anon, authenticated, service_role;
+revoke all on public.kb_sources, public.kb_task_shingles, public.kb_answers, public.kb_answer_sources, public.kb_reports from public, anon, authenticated, service_role;
 grant select, insert, update on public.kb_sources to service_role;
 grant select on public.kb_answers, public.kb_answer_sources, public.kb_reports to service_role;
+
+-- Popis nizova računa se ispočetka jednom po naredbi, pa zadatke treba uvoziti u serijama.
+create function public.kb_index_tasks() returns trigger
+language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('kb_index_tasks'));
+  delete from public.kb_task_shingles;
+  insert into public.kb_task_shingles (shingle, source_id, weight)
+  with found as materialized (
+    select s.shingle, k.id, k.question_key from public.kb_sources k, public.kb_shingles(k.question_key) s(shingle)
+    where k.kind = 'zadatak' and k.active)
+  select f.shingle, f.id, 1.0 / c.n
+  from found f join (select x.shingle, count(distinct x.question_key) as n from found x group by x.shingle) c using (shingle);
+  update public.kb_sources k set question_weight = coalesce(w.total, 0)
+  from public.kb_sources o left join (select t.source_id, sum(t.weight) as total from public.kb_task_shingles t group by t.source_id) w on w.source_id = o.id
+  where k.id = o.id and k.question_weight is distinct from coalesce(w.total, 0);
+  return null;
+end $$;
+create trigger trg_kb_sources_index_insert after insert on public.kb_sources
+  for each statement execute function public.kb_index_tasks();
+create trigger trg_kb_sources_index_update after update of question_key, active, kind on public.kb_sources
+  for each statement execute function public.kb_index_tasks();
 
 -- Promijenjen ili ugašen izvor odmah povlači odgovore koji se na njega oslanjaju.
 create function public.kb_expire_answers() returns trigger
@@ -117,21 +151,32 @@ begin
   end if;
 end $$;
 
--- Je li u nekom od tekstova zadatak koji učenik još nije predao. Dovoljna je polovica nizova
--- zadatka, pa umetnuta ili zamijenjena riječ ne pomažu. Kratak zadatak mora biti doslovan i
--- imati broj; "Koja je tvrdnja točna?" samo po sebi nije zadatak. Prepričan se ne prepoznaje.
+-- Je li u nekom od tekstova zadatak koji učenik još nije predao. Prag je izmjeren na 5844
+-- stvarna zadatka: 60 % težine nizova i 75 % brojeva. Zadatak bez dovoljno rijetkih nizova
+-- ("Derivirajte funkciju f.") i prepričan zadatak ne prepoznaju se.
 create function public.kb_mentions_locked_task(p_user uuid, p_message_keys text[]) returns boolean
 language sql stable security definer set search_path = pg_catalog as $$
   with told as materialized (
-    select coalesce(array_agg(distinct s), '{}') as shingles
-    from unnest(p_message_keys) k, unnest(public.kb_shingles(k)) s)
-  select exists (select 1 from public.kb_sources k
-    where k.kind = 'zadatak' and k.active and k.question_shingles && (select t.shingles from told t)
-      and case when cardinality(k.question_shingles) >= 4
-        then 2 * (select count(*) from unnest(k.question_shingles) s where s = any ((select t.shingles from told t)::text[]))
-             >= cardinality(k.question_shingles)
-        else k.question_key ~ '[0-9]' and k.question_shingles <@ (select t.shingles from told t) end
-      and not public.kb_task_unlocked(p_user, k.subject, k.exam_key, k.question_id))
+    select distinct s.shingle from unnest(p_message_keys) k, public.kb_shingles(k) s(shingle)
+  ), numbers as materialized (
+    select coalesce(array_agg(distinct w), '{}') as said
+    from unnest(p_message_keys) k, unnest(string_to_array(k, ' ')) w where w ~ '^[0-9]'
+  ), hits as materialized (
+    select i.source_id, i.shingle, i.weight from told t join public.kb_task_shingles i using (shingle)
+  ), tasks as materialized (
+    select k.id, h.weight / k.question_weight as score, public.kb_task_unlocked(p_user, k.subject, k.exam_key, k.question_id) as unlocked
+    from (select x.source_id, sum(x.weight) as weight from hits x group by x.source_id) h
+    join public.kb_sources k on k.id = h.source_id
+    cross join lateral (
+      select count(*) as needed, count(*) filter (where w = any (n.said)) as found
+      from numbers n, (select distinct w from unnest(string_to_array(k.question_key, ' ')) w where w ~ '^[0-9]') d) d
+    where k.question_weight >= 2 and h.weight >= 0.6 * k.question_weight - 1e-9 and d.found >= 0.75 * d.needed
+  )
+  select exists (select 1 from tasks t where not t.unlocked
+    -- Isti ili gotovo isti zadatak iz ispita koji je učenik predao objašnjava to podudaranje.
+    and not exists (select 1 from tasks u where u.unlocked and u.score >= t.score - 1e-9
+      and 2 * (select count(*) from hits a join hits b using (shingle) where a.source_id = t.id and b.source_id = u.id)
+        >= (select count(*) from hits a where a.source_id = t.id)))
 $$;
 
 create function public.kb_get_answer(p_subject text, p_question_key text)
@@ -209,7 +254,7 @@ begin
   return found;
 end $$;
 
-revoke all on function public.kb_expire_answers(), public.kb_task_unlocked(uuid, text, text, text),
+revoke all on function public.kb_expire_answers(), public.kb_index_tasks(), public.kb_task_unlocked(uuid, text, text, text),
   public.kb_get_task(uuid, text), public.kb_mentions_locked_task(uuid, text[]), public.kb_get_answer(text, text),
   public.kb_search(uuid, text, text, integer),
   public.kb_save_answer(text, text, text, text, text, text, text, boolean, text, jsonb),

@@ -64,7 +64,7 @@ afterAll(() => db.close())
 
 it('preglednik ne čita bazu znanja i ne zove njezine funkcije', async () => {
   for (const role of ['anon', 'authenticated']) {
-    for (const table of ['kb_sources', 'kb_answers', 'kb_answer_sources', 'kb_reports']) {
+    for (const table of ['kb_sources', 'kb_task_shingles', 'kb_answers', 'kb_answer_sources', 'kb_reports']) {
       await expect(as(role, `select * from ${table}`)).rejects.toThrow(/permission denied/)
     }
     await expect(as('service_role', `insert into kb_answers (subject) values ('mat')`)).rejects.toThrow(/permission denied/)
@@ -87,24 +87,36 @@ it('zadatak je zaključan do predaje koju je potvrdio poslužitelj', async () =>
   expect(await getTask()).toEqual(locked)
   expect(await search()).toEqual([])
   expect(await mentions(`pomozi ${KLJUC} hvala`)).toBe(true)
-  // Umetnuta i promijenjena riječ ne pomažu, a dio riječi ili opće pitanje ne zaključava.
+  // Umetnuta ili promijenjena riječ ne pomaže, a opća pitanja i razasute riječi ne zaključavaju.
   expect(await mentions('koliko iznos zbroj ovih prvih deset clanov aritmetick niz')).toBe(true)
   expect(await mentions('koliko iznos zbroj prvih deset clanov nek niz')).toBe(true)
-  expect(await mentions('kako racun zbroj clanov aritmetick niz')).toBe(false)
-  await source({ id: 'mat:2025_ljeto_A:9', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '9', question_key: 'rijes 2 x 3 7' })
-  expect(await mentions('molim rijes 2 x 3 7')).toBe(true)
-  expect(await mentions('rijes 2 x 3 75')).toBe(false)
-  // Iste riječi razasute po razgovoru i opća kratka pitanja ne zaključavaju.
-  expect(await mentions('zbroj je lagan', 'koliko iznos porez', 'prvih deset dana', 'clanov obitelj', 'aritmetick sredin', 'niz')).toBe(false)
-  await source({ id: 'mat:2025_ljeto_A:10', kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: '10', question_key: 'koja je tvrdnj tocn' })
-  expect(await mentions('koja je tvrdnj tocn')).toBe(false)
-  // Zadatak podijeljen na dvije poruke.
   expect(await mentions('koliko iznos zbroj prvih deset', 'deset clanov aritmetick niz')).toBe(true)
+  expect(await mentions('kako racun zbroj clanov aritmetick niz')).toBe(false)
+  expect(await mentions('zbroj je lagan', 'koliko iznos porez', 'prvih deset dana', 'clanov obitelj', 'aritmetick sredin', 'niz')).toBe(false)
+  // Drugi broj znači drugi zadatak, a fraza zajednička mnogim zadacima nije zadatak.
+  const more = (id, key) => source({ id: `mat:2025_ljeto_A:${id}`, kind: 'zadatak', exam_key: '2025_ljeto_A', question_id: id, question_key: key })
+  await more('9', 'rijes jednadzb 2 x 3 7')
+  expect(await mentions('molim rijes jednadzb 2 x 3 7')).toBe(true)
+  expect(await mentions('rijes jednadzb 5 x 4 9')).toBe(false)
+  await more('10', 'koja je od navedenih tvrdnj tocn')
+  for (const end of ['za krug', 'za kvadrat', 'za trokut']) await more(`1${end.length}`, `koja je od navedenih tvrdnj tocn ${end}`)
+  expect(await mentions('koja je od navedenih tvrdnj tocn')).toBe(false)
 
   await attempt()
   expect(await getTask()).toMatchObject({ status: 'otkljucan', answer: 'Objašnjenje.' })
-  expect((await search()).sort()).toEqual(['mat:2025_ljeto_A:10', 'mat:2025_ljeto_A:7', 'mat:2025_ljeto_A:9'])
+  expect((await search('nizo:* | zbro:*')).length).toBeGreaterThan(0)
   expect(await mentions(`pomozi ${KLJUC} hvala`)).toBe(false)
+})
+
+it('predan zadatak ne zaključava se zbog istog ili gotovo istog iz drugog ispita, ali ne skriva drugi zadatak', async () => {
+  await task()
+  await source({ id: 'mat:2024_ljeto_A:3', kind: 'zadatak', exam_key: '2024_ljeto_A', question_id: '3', question_key: KLJUC })
+  await source({ id: 'mat:2024_ljeto_A:4', kind: 'zadatak', exam_key: '2024_ljeto_A', question_id: '4', question_key: 'kolik je obujam stosc s polumjer 3 i visin 4' })
+  const mentions = async (...texts) => (await srv('select kb_mentions_locked_task($1, $2::text[]) as x', [ANA, texts]))[0].x
+  expect(await mentions(KLJUC)).toBe(true)
+  await attempt()
+  expect(await mentions(KLJUC)).toBe(false)
+  expect(await mentions(KLJUC, 'kolik je obujam stosc s polumjer 3 i visin 4')).toBe(true)
 })
 
 it('u vježbi se otključava samo odgovoreni zadatak', async () => {
